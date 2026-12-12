@@ -179,6 +179,24 @@ pub fn collisions(p: &Project, cfg: &Config) -> Vec<Finding> {
     out
 }
 
+/// Every planned change, reported as an error: what `lint` fails on.
+pub fn lint_findings(p: &Project, plan: &Plan) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for (path, edits) in &plan.edits {
+        let src = &p.scans.iter().find(|s| &s.rel == path).expect("scanned").src;
+        for e in edits {
+            let (line, col) = line_col(src, e.range.start);
+            let message = format!("\"{}\" → \"{}\" ({})", e.old, e.new, e.kind.as_str());
+            out.push(Finding { path: path.clone(), line, col, severity: Severity::Error, code: "rename", message });
+        }
+    }
+    for (old, new) in plan.files.iter().chain(&plan.folders) {
+        let message = format!("rename to {}", new.display());
+        out.push(Finding { path: old.clone(), line: 0, col: 0, severity: Severity::Error, code: "rename", message });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,138 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn fixture(lang: &str, side: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(lang).join(side)
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    for e in fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let dest = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            fs::create_dir_all(&dest).unwrap();
+            copy_dir(&e.path(), &dest);
+        } else {
+            fs::copy(e.path(), dest).unwrap();
+        }
+    }
+}
+
+fn copy_fixture(lang: &str, side: &str) -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    copy_dir(&fixture(lang, side), d.path());
+    d
+}
+
+fn lexmorph(dir: &Path, args: &[&str]) -> (i32, String) {
+    let o = Command::new(env!("CARGO_BIN_EXE_lexmorph")).args(args).current_dir(dir).env("NO_COLOR", "1").output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+    (o.status.code().unwrap_or(-1), out)
+}
+
+fn tree(root: &Path) -> BTreeMap<PathBuf, String> {
+    fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, String>) {
+        for e in fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                walk(root, &p, out);
+            } else {
+                out.insert(p.strip_prefix(root).unwrap().to_path_buf(), fs::read_to_string(&p).unwrap());
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+
+fn assert_tree_eq(a: &Path, b: &Path) {
+    assert_eq!(tree(a), tree(b));
+}
+
+/// forward == expected, reverse restores input, lint on expected exits 0 with every warning code listed.
+#[allow(dead_code)]
+fn fixture_round_trip(lang: &str, warnings: &[&str]) {
+    let d = copy_fixture(lang, "input");
+    let (code, out) = lexmorph(d.path(), &["run", "--write"]);
+    assert_eq!(code, 0, "{out}");
+    assert_tree_eq(d.path(), &fixture(lang, "expected"));
+    let (code, out) = lexmorph(d.path(), &["run", "--write", "--reverse"]);
+    assert_eq!(code, 0, "{out}");
+    assert_tree_eq(d.path(), &fixture(lang, "input"));
+    let (code, out) = lexmorph(copy_fixture(lang, "expected").path(), &["lint"]);
+    assert_eq!(code, 0, "{out}");
+    for w in warnings {
+        assert!(out.contains(w), "missing {w} in:\n{out}");
+    }
+}
+
+#[test]
+fn ts_dry_run_changes_nothing() {
+    let d = copy_fixture("ts", "input");
+    let (code, out) = lexmorph(d.path(), &["run"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("src/bla/bla.ts → src/hello/hello.ts") && out.contains("+export const hello"), "{out}");
+    assert_tree_eq(d.path(), &fixture("ts", "input"));
+}
+
+#[test]
+fn ts_forward_then_reverse_round_trips() {
+    let d = copy_fixture("ts", "input");
+    let (code, out) = lexmorph(d.path(), &["run", "--write"]);
+    assert_eq!(code, 0, "{out}");
+    assert_tree_eq(d.path(), &fixture("ts", "expected"));
+    let (code, out) = lexmorph(d.path(), &["run", "--write", "--reverse"]);
+    assert_eq!(code, 0, "{out}");
+    assert_tree_eq(d.path(), &fixture("ts", "input"));
+}
+
+#[test]
+fn ts_lint() {
+    let (code, out) = lexmorph(copy_fixture("ts", "input").path(), &["lint"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("rename"), "{out}");
+    let (code, out) = lexmorph(copy_fixture("ts", "expected").path(), &["lint"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("external") && out.contains("possible"), "{out}");
+    let d = copy_fixture("ts", "input");
+    assert_eq!(lexmorph(d.path(), &["lint", "--fix"]).0, 0);
+    assert_tree_eq(d.path(), &fixture("ts", "expected"));
+}
+
+#[test]
+fn collision_blocks_write() {
+    let d = copy_fixture("ts", "input");
+    fs::write(d.path().join("src/extra.ts"), "export const hello = 1;\n").unwrap();
+    let (code, out) = lexmorph(d.path(), &["run", "--write"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("collision"), "{out}");
+    assert!(d.path().join("src/bla/bla.ts").exists());
+}
+
+#[test]
+fn json_format() {
+    let (_, out) = lexmorph(copy_fixture("ts", "input").path(), &["run", "--format", "json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(v["findings"].is_array() && v["files"].is_object());
+}
+
+#[test]
+fn failing_verify_exits_1() {
+    let d = copy_fixture("ts", "input");
+    let cfg = d.path().join("lexmorph.toml");
+    let s = fs::read_to_string(&cfg).unwrap() + "verify = \"exit 3\"\n";
+    fs::write(&cfg, s).unwrap();
+    let (code, out) = lexmorph(d.path(), &["run", "--write"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("verify failed"), "{out}");
+}
+
+#[test]
+fn bad_config_exits_2() {
+    let d = tempfile::tempdir().unwrap();
+    fs::write(d.path().join("lexmorph.toml"), "nope").unwrap();
+    assert_eq!(lexmorph(d.path(), &["lint"]).0, 2);
+}

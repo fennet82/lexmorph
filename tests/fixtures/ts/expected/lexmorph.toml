@@ -1,0 +1,6 @@
+[[words]]
+from = "bla"
+to = "hello"
+
+[files."**/*.ts"]
+kinds = ["function", "type", "variable", "parameter", "field", "label", "comment", "file", "folder"]

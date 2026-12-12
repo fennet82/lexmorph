@@ -1,0 +1,44 @@
+use crate::config::Config;
+use crate::plan::{apply_edits, Plan};
+use crate::scan::Project;
+use std::collections::BTreeSet;
+use std::fs;
+
+pub fn write(p: &Project, plan: &Plan) -> std::io::Result<()> {
+    for (path, edits) in &plan.edits {
+        let src = &p.scans.iter().find(|s| &s.rel == path).expect("scanned").src;
+        fs::write(p.root.join(path), apply_edits(src, edits))?;
+    }
+    for (old, new) in &plan.files {
+        let to = p.root.join(new);
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::rename(p.root.join(old), to)?;
+    }
+    // deepest first; a dir that still holds files (out of scope or ignored) stays
+    for old in plan.folders.keys().rev() {
+        let _ = fs::remove_dir(p.root.join(old));
+    }
+    Ok(())
+}
+
+/// Runs each distinct `verify` command of a rule that touched something.
+pub fn verify(p: &Project, cfg: &Config, plan: &Plan) -> Vec<(String, bool)> {
+    let touched: BTreeSet<usize> = p
+        .files
+        .iter()
+        .filter(|(rel, _)| plan.edits.contains_key(rel) || plan.files.contains_key(rel))
+        .filter_map(|(_, r)| *r)
+        .collect();
+    let mut seen = BTreeSet::new();
+    touched
+        .into_iter()
+        .filter_map(|r| cfg.rules[r].verify.clone())
+        .filter(|cmd| seen.insert(cmd.clone()))
+        .map(|cmd| {
+            let ok = std::process::Command::new("sh").arg("-c").arg(&cmd).current_dir(&p.root).status().is_ok_and(|s| s.success());
+            (cmd, ok)
+        })
+        .collect()
+}

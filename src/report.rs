@@ -1,0 +1,86 @@
+use crate::plan::{apply_edits, Finding, Plan, Severity};
+use crate::scan::Project;
+use owo_colors::OwoColorize;
+use std::fmt::Write;
+
+pub fn pretty(p: &Project, plan: &Plan, findings: &[Finding], diff: bool, color: bool) -> String {
+    let mut out = String::new();
+    if diff {
+        for (path, edits) in &plan.edits {
+            let src = &p.scans.iter().find(|s| &s.rel == path).expect("scanned").src;
+            let new_path = plan.files.get(path).unwrap_or(path);
+            let new = apply_edits(src, edits);
+            let d = similar::TextDiff::from_lines(src.as_str(), new.as_str());
+            let text = d.unified_diff().header(&format!("a/{}", path.display()), &format!("b/{}", new_path.display())).to_string();
+            for line in text.lines() {
+                let painted = match line.chars().next() {
+                    Some('+') if color && !line.starts_with("+++") => line.green().to_string(),
+                    Some('-') if color && !line.starts_with("---") => line.red().to_string(),
+                    _ => line.to_string(),
+                };
+                let _ = writeln!(out, "{painted}");
+            }
+        }
+        if !plan.edits.is_empty() {
+            out.push('\n');
+        }
+    }
+
+    let mut sorted: Vec<&Finding> = findings.iter().collect();
+    sorted.sort_by(|a, b| (&a.path, a.line, a.col).cmp(&(&b.path, b.line, b.col)));
+    let pos_w = sorted.iter().map(|f| format!("{}:{}", f.line, f.col).len()).max().unwrap_or(0);
+    let msg_w = sorted.iter().map(|f| f.message.chars().count()).max().unwrap_or(0);
+    let mut last = None;
+    for f in &sorted {
+        if last != Some(&f.path) {
+            if last.is_some() {
+                out.push('\n');
+            }
+            let _ = writeln!(out, "{}", if color { f.path.display().underline().to_string() } else { f.path.display().to_string() });
+            last = Some(&f.path);
+        }
+        let sev = match (f.severity, color) {
+            (Severity::Error, true) => "error  ".red().to_string(),
+            (Severity::Warning, true) => "warning".yellow().to_string(),
+            (Severity::Error, false) => "error  ".into(),
+            (Severity::Warning, false) => "warning".into(),
+        };
+        let pos = format!("{}:{}", f.line, f.col);
+        let code = if color { f.code.dimmed().to_string() } else { f.code.to_string() };
+        let _ = writeln!(out, "  {pos:<pos_w$}  {sev}  {:<msg_w$}  {code}", f.message);
+    }
+
+    let renames: Vec<_> = plan.folders.iter().chain(&plan.files).collect();
+    if !renames.is_empty() {
+        let _ = writeln!(out, "\nrenames:");
+        for (old, new) in renames {
+            let _ = writeln!(out, "  {} → {}", old.display(), new.display());
+        }
+    }
+
+    let errors = findings.iter().filter(|f| f.severity == Severity::Error).count();
+    let warnings = findings.len() - errors;
+    let summary = if findings.is_empty() {
+        "✔ no problems".to_string()
+    } else {
+        format!("✖ {} problems ({errors} errors, {warnings} warnings)", findings.len())
+    };
+    let summary = match (color, errors > 0, findings.is_empty()) {
+        (true, true, _) => summary.red().bold().to_string(),
+        (true, false, false) => summary.yellow().bold().to_string(),
+        (true, false, true) => summary.green().bold().to_string(),
+        _ => summary,
+    };
+    let _ = writeln!(out, "\n{summary}");
+    out
+}
+
+pub fn json(plan: &Plan, findings: &[Finding]) -> String {
+    serde_json::json!({
+        "findings": findings,
+        "edits": plan.edits,
+        "files": plan.files,
+        "folders": plan.folders,
+    })
+    .to_string()
+}
