@@ -146,3 +146,13 @@ fn go_fixture() {
 fn rust_fixture() {
     fixture_round_trip("rust", &["import"]);
 }
+
+#[test]
+fn java_fixture() {
+    fixture_round_trip("java", &["import"]);
+}
+
+#[test]
+fn csharp_fixture() {
+    fixture_round_trip("csharp", &["import"]);
+}

@@ -31,6 +31,8 @@ impl Lang {
             "js" | "jsx" | "mjs" | "cjs" => Lang::Js,
             "go" => Lang::Go,
             "rs" => Lang::Rust,
+            "java" => Lang::Java,
+            "cs" => Lang::CSharp,
             _ => return None,
         })
     }
@@ -42,6 +44,8 @@ impl Lang {
             Lang::Js => tree_sitter_javascript::LANGUAGE.into(),
             Lang::Go => tree_sitter_go::LANGUAGE.into(),
             Lang::Rust => tree_sitter_rust::LANGUAGE.into(),
+            Lang::Java => tree_sitter_java::LANGUAGE.into(),
+            Lang::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
             other => unimplemented!("{other:?} grammar not wired yet"),
         }
     }
@@ -54,6 +58,8 @@ impl Lang {
             Lang::Js => query!(Lang::Js, "js.scm"),
             Lang::Go => query!(Lang::Go, "go.scm"),
             Lang::Rust => query!(Lang::Rust, "rust.scm"),
+            Lang::Java => query!(Lang::Java, "java.scm"),
+            Lang::CSharp => query!(Lang::CSharp, "csharp.scm"),
             other => unimplemented!("{other:?} query not wired yet"),
         }
     }

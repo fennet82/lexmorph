@@ -1,0 +1,6 @@
+[[words]]
+from = "bla"
+to = "hello"
+
+[files."**/*.cs"]
+kinds = ["function", "type", "variable", "parameter", "field", "comment", "file"]
