@@ -1,0 +1,54 @@
+use std::path::Path;
+use std::sync::LazyLock;
+use tree_sitter::{Language, Query};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Lang {
+    Ts,
+    Tsx,
+    Js,
+    Go,
+    Rust,
+    Java,
+    CSharp,
+    Python,
+    Yaml,
+}
+
+macro_rules! query {
+    ($lang:expr, $file:literal) => {{
+        static Q: LazyLock<Query> =
+            LazyLock::new(|| Query::new(&$lang.language(), include_str!(concat!("../queries/", $file))).expect($file));
+        &Q
+    }};
+}
+
+impl Lang {
+    pub fn from_path(p: &Path) -> Option<Lang> {
+        Some(match p.extension()?.to_str()? {
+            "ts" | "mts" | "cts" => Lang::Ts,
+            "tsx" => Lang::Tsx,
+            "js" | "jsx" | "mjs" | "cjs" => Lang::Js,
+            _ => return None,
+        })
+    }
+
+    pub fn language(self) -> Language {
+        match self {
+            Lang::Ts => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+            Lang::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
+            Lang::Js => tree_sitter_javascript::LANGUAGE.into(),
+            other => unimplemented!("{other:?} grammar not wired yet"),
+        }
+    }
+
+    /// Compiled once per language.
+    pub fn query(self) -> &'static Query {
+        match self {
+            Lang::Ts => query!(Lang::Ts, "ts.scm"),
+            Lang::Tsx => query!(Lang::Tsx, "ts.scm"),
+            Lang::Js => query!(Lang::Js, "js.scm"),
+            other => unimplemented!("{other:?} query not wired yet"),
+        }
+    }
+}

@@ -1,0 +1,20 @@
+(variable_declarator name: (identifier) @def.function value: [(arrow_function) (function_expression)])
+(function_declaration name: (identifier) @def.function)
+(method_definition name: (property_identifier) @def.function)
+(variable_declarator name: (identifier) @def.variable)
+(required_parameter pattern: (identifier) @def.parameter)
+(optional_parameter pattern: (identifier) @def.parameter)
+(arrow_function parameter: (identifier) @def.parameter)
+(interface_declaration name: (type_identifier) @def.type)
+(class_declaration name: (type_identifier) @def.type)
+(type_alias_declaration name: (type_identifier) @def.type)
+(enum_declaration name: (identifier) @def.type)
+(property_signature name: (property_identifier) @def.field)
+(public_field_definition name: (property_identifier) @def.field)
+(pair key: (property_identifier) @def.field)
+(labeled_statement label: (statement_identifier) @def.label)
+[(identifier) (property_identifier) (shorthand_property_identifier) (type_identifier) (statement_identifier)] @name
+(string_fragment) @text.string
+(comment) @text.comment
+(import_statement source: (string (string_fragment) @import))
+(export_statement source: (string (string_fragment) @import))
