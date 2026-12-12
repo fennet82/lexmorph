@@ -18,6 +18,23 @@ pub enum Kind {
     Folder,
 }
 
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Function => "function",
+            Kind::Type => "type",
+            Kind::Variable => "variable",
+            Kind::Parameter => "parameter",
+            Kind::Field => "field",
+            Kind::Label => "label",
+            Kind::String => "string",
+            Kind::Comment => "comment",
+            Kind::File => "file",
+            Kind::Folder => "folder",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Rule {
     pub glob: String,
