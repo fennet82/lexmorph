@@ -29,6 +29,8 @@ impl Lang {
             "ts" | "mts" | "cts" => Lang::Ts,
             "tsx" => Lang::Tsx,
             "js" | "jsx" | "mjs" | "cjs" => Lang::Js,
+            "go" => Lang::Go,
+            "rs" => Lang::Rust,
             _ => return None,
         })
     }
@@ -38,6 +40,8 @@ impl Lang {
             Lang::Ts => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
             Lang::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
             Lang::Js => tree_sitter_javascript::LANGUAGE.into(),
+            Lang::Go => tree_sitter_go::LANGUAGE.into(),
+            Lang::Rust => tree_sitter_rust::LANGUAGE.into(),
             other => unimplemented!("{other:?} grammar not wired yet"),
         }
     }
@@ -48,6 +52,8 @@ impl Lang {
             Lang::Ts => query!(Lang::Ts, "ts.scm"),
             Lang::Tsx => query!(Lang::Tsx, "ts.scm"),
             Lang::Js => query!(Lang::Js, "js.scm"),
+            Lang::Go => query!(Lang::Go, "go.scm"),
+            Lang::Rust => query!(Lang::Rust, "rust.scm"),
             other => unimplemented!("{other:?} query not wired yet"),
         }
     }

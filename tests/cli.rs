@@ -136,3 +136,13 @@ fn bad_config_exits_2() {
     fs::write(d.path().join("lexmorph.toml"), "nope").unwrap();
     assert_eq!(lexmorph(d.path(), &["lint"]).0, 2);
 }
+
+#[test]
+fn go_fixture() {
+    fixture_round_trip("go", &["import", "external"]);
+}
+
+#[test]
+fn rust_fixture() {
+    fixture_round_trip("rust", &["import"]);
+}
