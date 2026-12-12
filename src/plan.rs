@@ -63,6 +63,10 @@ fn kinds_str<'a>(ks: impl IntoIterator<Item = &'a Kind>) -> String {
 
 pub fn build(p: &Project, cfg: &Config) -> Plan {
     let mut plan = Plan::default();
+    let (files, folders, rename_findings) = crate::paths::plan_renames(p, cfg);
+    plan.files = files;
+    plan.folders = folders;
+    plan.findings = rename_findings;
     let mut table: HashMap<&str, BTreeSet<Kind>> = HashMap::new();
     for s in &p.scans {
         for o in &s.occs {
@@ -82,6 +86,13 @@ pub fn build(p: &Project, cfg: &Config) -> Plan {
         let rule = &cfg.rules[s.rule];
         for o in &s.occs {
             let t = &s.src[o.range.clone()];
+            if o.cap == Cap::Import && (t.starts_with("./") || t.starts_with("../")) {
+                if let Some(new) = crate::paths::rewrite_specifier(&s.rel, t, &plan.files, &plan.folders) {
+                    let edit = Edit { range: o.range.clone(), old: t.to_string(), new, kind: Kind::File };
+                    plan.edits.entry(s.rel.clone()).or_default().push(edit);
+                }
+                continue;
+            }
             let hits: Vec<_> = find(t, &cfg.pairs, rule.mode)
                 .into_iter()
                 .filter(|h| !cfg.keep.contains(&t[token(t, h.range.clone())]))
@@ -159,7 +170,9 @@ pub fn collisions(p: &Project, cfg: &Config) -> Vec<Finding> {
             out.push(Finding { path: path.clone(), line, col, severity: Severity::Error, code: "collision", message });
         }
     }
-    for old in rev.files.keys().chain(rev.folders.keys()) {
+    // files that only move with their folder are covered by the folder's finding
+    let own = rev.files.iter().filter(|(o, n)| o.file_name() != n.file_name()).map(|(o, _)| o);
+    for old in own.chain(rev.folders.keys()) {
         let message = format!("\"{}\" already exists; add it to keep or rename it", old.display());
         out.push(Finding { path: old.clone(), line: 0, col: 0, severity: Severity::Error, code: "collision", message });
     }
@@ -242,6 +255,15 @@ mod tests {
         let (_d, p, c, _) = plan_for(&[("a.ts", "const hello = 1; const bla = 2;\n")], r#"["variable"]"#, "[]");
         let f = collisions(&p, &c);
         assert_eq!((f.len(), f[0].line, f[0].col, f[0].code, f[0].severity), (1, 1, 7, "collision", Severity::Error));
+    }
+    #[test]
+    fn relative_import_follows_rename() {
+        let (_d, p, _, pl) = plan_for(
+            &[("src/bla/bla.ts", "export const bla = 1;\n"), ("src/main.ts", "import { bla } from \"./bla/bla\";\n")],
+            r#"["variable","file","folder"]"#,
+            "[]",
+        );
+        assert_eq!(out(&p, &pl, "src/main.ts"), "import { hello } from \"./hello/hello\";\n");
     }
     #[test]
     fn parse_error_is_warning() {
