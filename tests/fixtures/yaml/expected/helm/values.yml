@@ -1,0 +1,4 @@
+hello:
+  helloName: hello-service
+  image: acme/hello:1.0
+# bla config

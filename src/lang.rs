@@ -33,6 +33,8 @@ impl Lang {
             "rs" => Lang::Rust,
             "java" => Lang::Java,
             "cs" => Lang::CSharp,
+            "py" => Lang::Python,
+            "yml" | "yaml" => Lang::Yaml,
             _ => return None,
         })
     }
@@ -46,7 +48,8 @@ impl Lang {
             Lang::Rust => tree_sitter_rust::LANGUAGE.into(),
             Lang::Java => tree_sitter_java::LANGUAGE.into(),
             Lang::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
-            other => unimplemented!("{other:?} grammar not wired yet"),
+            Lang::Python => tree_sitter_python::LANGUAGE.into(),
+            Lang::Yaml => tree_sitter_yaml::LANGUAGE.into(),
         }
     }
 
@@ -60,7 +63,8 @@ impl Lang {
             Lang::Rust => query!(Lang::Rust, "rust.scm"),
             Lang::Java => query!(Lang::Java, "java.scm"),
             Lang::CSharp => query!(Lang::CSharp, "csharp.scm"),
-            other => unimplemented!("{other:?} query not wired yet"),
+            Lang::Python => query!(Lang::Python, "python.scm"),
+            Lang::Yaml => query!(Lang::Yaml, "yaml.scm"),
         }
     }
 }

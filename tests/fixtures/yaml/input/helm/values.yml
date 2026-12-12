@@ -1,0 +1,4 @@
+bla:
+  blaName: bla-service
+  image: acme/bla:1.0
+# bla config

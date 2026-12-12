@@ -37,6 +37,7 @@ impl Kind {
 
 #[derive(Clone, Debug)]
 pub struct Rule {
+    #[allow(dead_code)] // read by tests; the glob text as written in the config
     pub glob: String,
     pub kinds: BTreeSet<Kind>,
     pub mode: Mode,

@@ -156,3 +156,13 @@ fn java_fixture() {
 fn csharp_fixture() {
     fixture_round_trip("csharp", &["import"]);
 }
+
+#[test]
+fn python_fixture() {
+    fixture_round_trip("python", &["import"]);
+}
+
+#[test]
+fn yaml_fixture() {
+    fixture_round_trip("yaml", &[]);
+}
