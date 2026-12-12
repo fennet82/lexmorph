@@ -5,3 +5,4 @@
 (block_sequence_item (flow_node) @text.string)
 (flow_sequence (flow_node) @text.string)
 (comment) @text.comment
+(block_scalar) @text.string

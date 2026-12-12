@@ -82,20 +82,30 @@ struct Raw {
 
 impl Config {
     pub fn load(path: &Path) -> anyhow::Result<Config> {
-        let src = std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
-        let mut c = Config::parse(&src).map_err(|e| anyhow::anyhow!("{}: {e:#}", path.display()))?;
+        let src = std::fs::read_to_string(path)
+            .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+        let mut c =
+            Config::parse(&src).map_err(|e| anyhow::anyhow!("{}: {e:#}", path.display()))?;
         c.path = Some(path.to_path_buf());
         Ok(c)
     }
 
     pub fn parse(src: &str) -> anyhow::Result<Config> {
         let raw: Raw = toml::from_str(src)?;
-        anyhow::ensure!(!raw.words.is_empty(), "`words` must have at least one entry");
+        anyhow::ensure!(
+            !raw.words.is_empty(),
+            "`words` must have at least one entry"
+        );
         let mut pairs = Vec::new();
         for w in &raw.words {
             for s in [&w.from, &w.to] {
-                let ok = !s.trim().is_empty() && s.split(' ').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric()));
-                anyhow::ensure!(ok, "word {s:?} must be ASCII alphanumeric words separated by single spaces");
+                let ok = !s.trim().is_empty()
+                    && s.split(' ')
+                        .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric()));
+                anyhow::ensure!(
+                    ok,
+                    "word {s:?} must be ASCII alphanumeric words separated by single spaces"
+                );
             }
             pairs.push(Pair::new(&w.from, &w.to));
         }
@@ -106,15 +116,31 @@ impl Config {
         let mut rules = Vec::new();
         let mut matchers = Vec::new();
         for (glob, v) in raw.files {
-            let r: RawRule = v.try_into().map_err(|e| anyhow::anyhow!("files.{glob:?}: {e}"))?;
+            let r: RawRule = v
+                .try_into()
+                .map_err(|e| anyhow::anyhow!("files.{glob:?}: {e}"))?;
             matchers.push(globset::Glob::new(&glob)?.compile_matcher());
-            rules.push(Rule { glob, kinds: r.kinds, mode: r.mode, verify: r.verify });
+            rules.push(Rule {
+                glob,
+                kinds: r.kinds,
+                mode: r.mode,
+                verify: r.verify,
+            });
         }
-        Ok(Config { path: None, pairs, keep: raw.keep.into_iter().collect(), rules, matchers })
+        Ok(Config {
+            path: None,
+            pairs,
+            keep: raw.keep.into_iter().collect(),
+            rules,
+            matchers,
+        })
     }
 
     pub fn reversed(&self) -> Config {
-        Config { pairs: self.pairs.iter().map(Pair::reversed).collect(), ..self.clone() }
+        Config {
+            pairs: self.pairs.iter().map(Pair::reversed).collect(),
+            ..self.clone()
+        }
     }
 
     /// Index of the first rule whose glob matches the root-relative path.
@@ -145,7 +171,10 @@ kinds = ["comment"]
     #[test]
     fn parses_in_order_first_match_wins() {
         let c = Config::parse(EX).unwrap();
-        assert_eq!(c.rules.iter().map(|r| r.glob.as_str()).collect::<Vec<_>>(), ["**/*.{ts,js}", "helm/**/*.yml", "**/*"]);
+        assert_eq!(
+            c.rules.iter().map(|r| r.glob.as_str()).collect::<Vec<_>>(),
+            ["**/*.{ts,js}", "helm/**/*.yml", "**/*"]
+        );
         assert_eq!(c.rule_for(Path::new("src/a.ts")), Some(0));
         assert_eq!(c.rule_for(Path::new("helm/x.yml")), Some(1));
         assert_eq!(c.rule_for(Path::new("README.md")), Some(2));
@@ -163,7 +192,10 @@ kinds = ["comment"]
         let bad = |s: &str| format!("{:#}", Config::parse(s).unwrap_err());
         assert!(bad("[[words]]\nfrom = \"bla!\"\nto = \"x\"").contains("alphanumeric"));
         assert!(bad("[[words]]\nfrom = \"bla\"\nto = \"hello\"\n[[words]]\nfrom = \"hello\"\nto = \"hi\"").contains("both"));
-        assert!(bad("[[words]]\nfrom = \"a\"\nto = \"b\"\n[files.\"*\"]\nkinds = [\"klass\"]").contains("klass"));
+        assert!(
+            bad("[[words]]\nfrom = \"a\"\nto = \"b\"\n[files.\"*\"]\nkinds = [\"klass\"]")
+                .contains("klass")
+        );
         assert!(bad("").contains("words"));
     }
 }

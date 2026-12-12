@@ -75,7 +75,10 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Cmd::Run { common, write } => (common, write, false),
         Cmd::Lint { common, fix } => (common, fix, true),
     };
-    let cfg_path = common.config.clone().unwrap_or_else(|| common.path.join("lexmorph.toml"));
+    let cfg_path = common
+        .config
+        .clone()
+        .unwrap_or_else(|| common.path.join("lexmorph.toml"));
     let mut cfg = config::Config::load(&cfg_path)?;
     if common.reverse {
         cfg = cfg.reversed();
@@ -88,29 +91,40 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         // no collision scan: after forward, the target word is everywhere by design
         findings.extend(plan::lint_findings(&project, &plan));
     } else {
-        findings.extend(plan::collisions(&project, &cfg));
+        findings.extend(plan::collisions(&project, &cfg, &plan));
     }
-    let blocking = if is_lint && write { &plan.findings } else { &findings };
+    let blocking = if is_lint && write {
+        &plan.findings
+    } else {
+        &findings
+    };
     let has_errors = blocking.iter().any(|f| f.severity == Severity::Error);
 
+    let mut verify: Vec<(String, bool)> = Vec::new();
+    if write && !has_errors {
+        apply::write(&project, &plan)?;
+        verify = apply::verify(&project, &cfg, &plan);
+    }
     let color = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     match common.format {
-        Format::Json => println!("{}", report::json(&plan, &findings)),
-        Format::Pretty => print!("{}", report::pretty(&project, &plan, &findings, !is_lint && !write, color)),
-    }
-    if has_errors {
-        return Ok(ExitCode::from(1));
-    }
-    if !write {
-        return Ok(ExitCode::SUCCESS);
-    }
-    apply::write(&project, &plan)?;
-    let mut failed = false;
-    for (cmd, ok) in apply::verify(&project, &cfg, &plan) {
-        failed |= !ok;
-        if common.format == Format::Pretty {
-            println!("{} {cmd}", if ok { "verify ok:" } else { "verify failed:" });
+        Format::Json => println!("{}", report::json(&plan, &findings, &verify)),
+        Format::Pretty => {
+            print!(
+                "{}",
+                report::pretty(&project, &plan, &findings, !is_lint && !write, color)
+            );
+            for (cmd, ok) in &verify {
+                println!(
+                    "{} {cmd}",
+                    if *ok { "verify ok:" } else { "verify failed:" }
+                );
+            }
         }
     }
-    Ok(if failed { ExitCode::from(1) } else { ExitCode::SUCCESS })
+    let failed = has_errors || verify.iter().any(|(_, ok)| !ok);
+    Ok(if failed {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    })
 }

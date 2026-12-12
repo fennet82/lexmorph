@@ -1,6 +1,6 @@
 use crate::config::{Config, Kind};
 use crate::scan::{Cap, Project};
-use crate::words::{find, token, HitKind};
+use crate::words::{HitKind, find, token};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
@@ -39,14 +39,6 @@ pub struct Plan {
     pub findings: Vec<Finding>,
 }
 
-/// 1-based line and 1-based char column of a byte offset.
-pub fn line_col(src: &str, offset: usize) -> (usize, usize) {
-    let before = &src[..offset];
-    let line = before.matches('\n').count() + 1;
-    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
-    (line, before[line_start..].chars().count() + 1)
-}
-
 pub fn apply_edits(src: &str, edits: &[Edit]) -> String {
     let mut sorted: Vec<&Edit> = edits.iter().collect();
     sorted.sort_by_key(|e| std::cmp::Reverse(e.range.start));
@@ -58,15 +50,14 @@ pub fn apply_edits(src: &str, edits: &[Edit]) -> String {
 }
 
 fn kinds_str<'a>(ks: impl IntoIterator<Item = &'a Kind>) -> String {
-    ks.into_iter().map(|k| k.as_str()).collect::<Vec<_>>().join(", ")
+    ks.into_iter()
+        .map(|k| k.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 pub fn build(p: &Project, cfg: &Config) -> Plan {
-    let mut plan = Plan::default();
     let (files, folders, rename_findings) = crate::paths::plan_renames(p, cfg);
-    plan.files = files;
-    plan.folders = folders;
-    plan.findings = rename_findings;
     let mut table: HashMap<&str, BTreeSet<Kind>> = HashMap::new();
     for s in &p.scans {
         for o in &s.occs {
@@ -75,10 +66,24 @@ pub fn build(p: &Project, cfg: &Config) -> Plan {
             }
         }
     }
-    let warn = |plan: &mut Plan, path: &PathBuf, (line, col): (usize, usize), code: &'static str, message: String| {
-        plan.findings.push(Finding { path: path.clone(), line, col, severity: Severity::Warning, code, message });
+    let warn = |plan: &mut Plan,
+                path: &PathBuf,
+                (line, col): (usize, usize),
+                code: &'static str,
+                message: String| {
+        plan.findings.push(Finding {
+            path: path.clone(),
+            line,
+            col,
+            severity: Severity::Warning,
+            code,
+            message,
+        });
     };
-    for s in &p.scans {
+    // files are independent once the name table exists: plan each one in parallel
+    use rayon::prelude::*;
+    let per_file: Vec<Plan> = p.scans.par_iter().map(|s| {
+        let mut plan = Plan::default();
         if let Some(problem) = s.problem {
             let msg = if problem == "not-utf8" { "file is not UTF-8; skipped" } else { "file has syntax errors; skipped" };
             warn(&mut plan, &s.rel, (0, 0), problem, msg.into());
@@ -87,9 +92,14 @@ pub fn build(p: &Project, cfg: &Config) -> Plan {
         for o in &s.occs {
             let t = &s.src[o.range.clone()];
             if o.cap == Cap::Import && (t.starts_with("./") || t.starts_with("../")) {
-                if let Some(new) = crate::paths::rewrite_specifier(&s.rel, t, &plan.files, &plan.folders) {
+                if let Some(new) = crate::paths::rewrite_specifier(&s.rel, t, &files, &folders) {
                     let edit = Edit { range: o.range.clone(), old: t.to_string(), new, kind: Kind::File };
                     plan.edits.entry(s.rel.clone()).or_default().push(edit);
+                } else if let Some(h) = find(t, &cfg.pairs, rule.mode).into_iter().find(|h| matches!(h.kind, HitKind::Rename(_))) {
+                    let at = s.line_col(o.range.start + h.range.start);
+                    let word = &t[h.range.clone()];
+                    let msg = format!("relative import \"{t}\" contains \"{word}\" but its target is not renamed; not rewritten");
+                    warn(&mut plan, &s.rel, at, "import", msg);
                 }
                 continue;
             }
@@ -98,7 +108,7 @@ pub fn build(p: &Project, cfg: &Config) -> Plan {
                 .filter(|h| !cfg.keep.contains(&t[token(t, h.range.clone())]))
                 .collect();
             let Some(first) = hits.first() else { continue };
-            let at = line_col(&s.src, o.range.start + first.range.start);
+            let at = s.line_col(o.range.start + first.range.start);
             let renames = hits.iter().any(|h| matches!(h.kind, HitKind::Rename(_)));
             let kind = match o.cap {
                 Cap::Text(k) if rule.kinds.contains(&k) => k,
@@ -143,38 +153,138 @@ pub fn build(p: &Project, cfg: &Config) -> Plan {
                     HitKind::Possible => {
                         let tok = &t[token(t, h.range.clone())];
                         let msg = format!("possible match \"{hit_text}\" inside \"{tok}\"; set match = \"substring\" to rename");
-                        warn(&mut plan, &s.rel, line_col(&s.src, abs.start), "possible", msg);
+                        warn(&mut plan, &s.rel, s.line_col(abs.start), "possible", msg);
                     }
                     HitKind::MixedCase => {
                         let msg = format!("\"{hit_text}\" has mixed case; not renamed");
-                        warn(&mut plan, &s.rel, line_col(&s.src, abs.start), "mixed-case", msg);
+                        warn(&mut plan, &s.rel, s.line_col(abs.start), "mixed-case", msg);
                     }
                 }
             }
         }
+        plan
+    }).collect();
+    let mut plan = Plan {
+        files,
+        folders,
+        findings: rename_findings,
+        ..Default::default()
+    };
+    for f in per_file {
+        plan.edits.extend(f.edits);
+        plan.findings.extend(f.findings);
     }
-    plan.findings.sort_by(|a, b| (&a.path, a.line, a.col).cmp(&(&b.path, b.line, b.col)));
+    for edits in plan.edits.values_mut() {
+        edits.sort_by_key(|e| e.range.start);
+    }
+    plan.findings
+        .sort_by(|a, b| (&a.path, a.line, a.col).cmp(&(&b.path, b.line, b.col)));
     plan
 }
 
 /// Existing occurrences of the target word: what a forward run would collide with.
-pub fn collisions(p: &Project, cfg: &Config) -> Vec<Finding> {
+/// Two kinds: target-word hits a reverse run would rename (forward would not be undoable),
+/// and existing names, of any kind or external, equal to a name forward would produce (duplicates).
+pub fn collisions(p: &Project, cfg: &Config, plan: &Plan) -> Vec<Finding> {
     let rev = build(p, &cfg.reversed());
     let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut push = |out: &mut Vec<Finding>, s: &crate::scan::FileScan, at: usize| {
+        let (line, col) = s.line_col(at);
+        if seen.insert((s.rel.clone(), line, col)) {
+            let message = format!(
+                "\"{}\" already exists; add it to keep or rename it",
+                &s.src[token(&s.src, at..at)]
+            );
+            out.push(Finding {
+                path: s.rel.clone(),
+                line,
+                col,
+                severity: Severity::Error,
+                code: "collision",
+                message,
+            });
+        }
+    };
     for (path, edits) in &rev.edits {
-        let src = &p.scans.iter().find(|s| &s.rel == path).expect("scanned").src;
         for e in edits {
-            let (line, col) = line_col(src, e.range.start);
-            let tok = &src[token(src, e.range.clone())];
-            let message = format!("\"{tok}\" already exists; add it to keep or rename it");
-            out.push(Finding { path: path.clone(), line, col, severity: Severity::Error, code: "collision", message });
+            push(&mut out, p.scan(path), e.range.start);
         }
     }
+    use rayon::prelude::*;
+    let is_ident = |c: Cap| matches!(c, Cap::Def(_) | Cap::Name);
+    // plan.edits are sorted by start (see build)
+    let edits_in = |s: &crate::scan::FileScan, r: &Range<usize>| -> &[Edit] {
+        let all = plan.edits.get(&s.rel).map(Vec::as_slice).unwrap_or(&[]);
+        let from = all.partition_point(|e| e.range.start < r.start);
+        let n = all[from..]
+            .iter()
+            .take_while(|e| e.range.end <= r.end)
+            .count();
+        &all[from..from + n]
+    };
+    // every identifier text forward would produce
+    let produced: std::collections::HashSet<String> = p
+        .scans
+        .par_iter()
+        .flat_map_iter(|s| {
+            s.occs
+                .iter()
+                .filter(|o| is_ident(o.cap))
+                .filter_map(move |o| {
+                    let inside = edits_in(s, &o.range);
+                    (!inside.is_empty()).then(|| {
+                        let mut t = s.src[o.range.clone()].to_string();
+                        for e in inside.iter().rev() {
+                            t.replace_range(
+                                e.range.start - o.range.start..e.range.end - o.range.start,
+                                &e.new,
+                            );
+                        }
+                        t
+                    })
+                })
+        })
+        .collect();
+    // existing, untouched identifiers equal to one of them
+    let clashes: Vec<(&crate::scan::FileScan, usize)> = p
+        .scans
+        .par_iter()
+        .flat_map_iter(|s| {
+            s.occs
+                .iter()
+                .filter(|o| is_ident(o.cap))
+                .filter(|o| {
+                    let t = &s.src[o.range.clone()];
+                    produced.contains(t)
+                        && !cfg.keep.contains(t)
+                        && edits_in(s, &o.range).is_empty()
+                })
+                .map(move |o| (s, o.range.start))
+        })
+        .collect();
+    for (s, at) in clashes {
+        push(&mut out, s, at);
+    }
     // files that only move with their folder are covered by the folder's finding
-    let own = rev.files.iter().filter(|(o, n)| o.file_name() != n.file_name()).map(|(o, _)| o);
+    let own = rev
+        .files
+        .iter()
+        .filter(|(o, n)| o.file_name() != n.file_name())
+        .map(|(o, _)| o);
     for old in own.chain(rev.folders.keys()) {
-        let message = format!("\"{}\" already exists; add it to keep or rename it", old.display());
-        out.push(Finding { path: old.clone(), line: 0, col: 0, severity: Severity::Error, code: "collision", message });
+        let message = format!(
+            "\"{}\" already exists; add it to keep or rename it",
+            old.display()
+        );
+        out.push(Finding {
+            path: old.clone(),
+            line: 0,
+            col: 0,
+            severity: Severity::Error,
+            code: "collision",
+            message,
+        });
     }
     out
 }
@@ -183,16 +293,30 @@ pub fn collisions(p: &Project, cfg: &Config) -> Vec<Finding> {
 pub fn lint_findings(p: &Project, plan: &Plan) -> Vec<Finding> {
     let mut out = Vec::new();
     for (path, edits) in &plan.edits {
-        let src = &p.scans.iter().find(|s| &s.rel == path).expect("scanned").src;
+        let s = p.scan(path);
         for e in edits {
-            let (line, col) = line_col(src, e.range.start);
+            let (line, col) = s.line_col(e.range.start);
             let message = format!("\"{}\" → \"{}\" ({})", e.old, e.new, e.kind.as_str());
-            out.push(Finding { path: path.clone(), line, col, severity: Severity::Error, code: "rename", message });
+            out.push(Finding {
+                path: path.clone(),
+                line,
+                col,
+                severity: Severity::Error,
+                code: "rename",
+                message,
+            });
         }
     }
     for (old, new) in plan.files.iter().chain(&plan.folders) {
         let message = format!("rename to {}", new.display());
-        out.push(Finding { path: old.clone(), line: 0, col: 0, severity: Severity::Error, code: "rename", message });
+        out.push(Finding {
+            path: old.clone(),
+            line: 0,
+            col: 0,
+            severity: Severity::Error,
+            code: "rename",
+            message,
+        });
     }
     out
 }
@@ -202,14 +326,20 @@ mod tests {
     use super::*;
     use std::path::Path;
 
-    fn plan_for(files: &[(&str, &str)], kinds: &str, keep: &str) -> (tempfile::TempDir, Project, Config, Plan) {
+    fn plan_for(
+        files: &[(&str, &str)],
+        kinds: &str,
+        keep: &str,
+    ) -> (tempfile::TempDir, Project, Config, Plan) {
         let d = tempfile::tempdir().unwrap();
         for (f, s) in files {
             let p = d.path().join(f);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, s).unwrap();
         }
-        let cfg = format!("keep = {keep}\n[[words]]\nfrom = \"bla\"\nto = \"hello\"\n[files.\"**/*\"]\nkinds = {kinds}\n");
+        let cfg = format!(
+            "keep = {keep}\n[[words]]\nfrom = \"bla\"\nto = \"hello\"\n[files.\"**/*\"]\nkinds = {kinds}\n"
+        );
         let c = Config::parse(&cfg).unwrap();
         let p = crate::scan::project(d.path(), &c);
         let pl = build(&p, &c);
@@ -217,47 +347,80 @@ mod tests {
     }
     fn out(p: &Project, plan: &Plan, f: &str) -> String {
         let s = p.scans.iter().find(|s| s.rel == Path::new(f)).unwrap();
-        apply_edits(&s.src, plan.edits.get(Path::new(f)).map(Vec::as_slice).unwrap_or(&[]))
+        apply_edits(
+            &s.src,
+            plan.edits
+                .get(Path::new(f))
+                .map(Vec::as_slice)
+                .unwrap_or(&[]),
+        )
     }
     fn codes(plan: &Plan) -> Vec<(usize, usize, &str)> {
-        plan.findings.iter().map(|f| (f.line, f.col, f.code)).collect()
+        plan.findings
+            .iter()
+            .map(|f| (f.line, f.col, f.code))
+            .collect()
     }
 
     const EX: &str = "const bla = (BLA: string) => { Bla: BLA };\n";
     #[test]
     fn example_all_kinds() {
         let (_d, p, _, pl) = plan_for(&[("a.ts", EX)], r#"["function","parameter","field"]"#, "[]");
-        assert_eq!(out(&p, &pl, "a.ts"), "const hello = (HELLO: string) => { Hello: HELLO };\n");
+        assert_eq!(
+            out(&p, &pl, "a.ts"),
+            "const hello = (HELLO: string) => { Hello: HELLO };\n"
+        );
     }
     #[test]
     fn disabled_kind_untouched_silently() {
         let (_d, p, _, pl) = plan_for(&[("a.ts", EX)], r#"["function"]"#, "[]");
-        assert_eq!(out(&p, &pl, "a.ts"), "const hello = (BLA: string) => { Bla: BLA };\n");
+        assert_eq!(
+            out(&p, &pl, "a.ts"),
+            "const hello = (BLA: string) => { Bla: BLA };\n"
+        );
         assert!(pl.findings.is_empty());
     }
     #[test]
     fn undefined_name_is_external() {
-        let (_d, _, _, pl) =
-            plan_for(&[("a.ts", "import { blaHelper } from \"lib\";\nblaHelper();\n")], r#"["function","variable"]"#, "[]");
+        let (_d, _, _, pl) = plan_for(
+            &[("a.ts", "import { blaHelper } from \"lib\";\nblaHelper();\n")],
+            r#"["function","variable"]"#,
+            "[]",
+        );
         assert_eq!(codes(&pl), vec![(1, 10, "external"), (2, 1, "external")]);
     }
     #[test]
     fn mixed_kinds_is_ambiguous() {
-        let (_d, _, _, pl) =
-            plan_for(&[("a.ts", "type Bla = number;\n"), ("b.ts", "const Bla = 1;\n")], r#"["variable"]"#, "[]");
+        let (_d, _, _, pl) = plan_for(
+            &[
+                ("a.ts", "type Bla = number;\n"),
+                ("b.ts", "const Bla = 1;\n"),
+            ],
+            r#"["variable"]"#,
+            "[]",
+        );
         assert_eq!(pl.edits.len(), 0);
         assert!(pl.findings.iter().all(|f| f.code == "ambiguous") && pl.findings.len() == 2);
     }
     #[test]
     fn keep_is_untouched() {
-        let (_d, p, _, pl) =
-            plan_for(&[("a.ts", "const blaKeep = 1; const bla = 2;\n")], r#"["variable"]"#, r#"["blaKeep"]"#);
-        assert_eq!(out(&p, &pl, "a.ts"), "const blaKeep = 1; const hello = 2;\n");
+        let (_d, p, _, pl) = plan_for(
+            &[("a.ts", "const blaKeep = 1; const bla = 2;\n")],
+            r#"["variable"]"#,
+            r#"["blaKeep"]"#,
+        );
+        assert_eq!(
+            out(&p, &pl, "a.ts"),
+            "const blaKeep = 1; const hello = 2;\n"
+        );
     }
     #[test]
     fn possible_and_import_warnings() {
         let (_d, _, _, pl) = plan_for(
-            &[("a.ts", "const tabla = 1;\n"), ("b.ts", "import x from \"bla-lib\";\n")],
+            &[
+                ("a.ts", "const tabla = 1;\n"),
+                ("b.ts", "import x from \"bla-lib\";\n"),
+            ],
             r#"["variable"]"#,
             "[]",
         );
@@ -265,23 +428,92 @@ mod tests {
     }
     #[test]
     fn unicode_before_hit() {
-        let (_d, p, _, pl) = plan_for(&[("a.ts", "const café = 1; const bla = 2;\n")], r#"["variable"]"#, "[]");
+        let (_d, p, _, pl) = plan_for(
+            &[("a.ts", "const café = 1; const bla = 2;\n")],
+            r#"["variable"]"#,
+            "[]",
+        );
         assert_eq!(out(&p, &pl, "a.ts"), "const café = 1; const hello = 2;\n");
     }
     #[test]
     fn collision_detected() {
-        let (_d, p, c, _) = plan_for(&[("a.ts", "const hello = 1; const bla = 2;\n")], r#"["variable"]"#, "[]");
-        let f = collisions(&p, &c);
-        assert_eq!((f.len(), f[0].line, f[0].col, f[0].code, f[0].severity), (1, 1, 7, "collision", Severity::Error));
+        let (_d, p, c, _) = plan_for(
+            &[("a.ts", "const hello = 1; const bla = 2;\n")],
+            r#"["variable"]"#,
+            "[]",
+        );
+        let pl = build(&p, &c);
+        let f = collisions(&p, &c, &pl);
+        assert_eq!(
+            (f.len(), f[0].line, f[0].col, f[0].code, f[0].severity),
+            (1, 1, 7, "collision", Severity::Error)
+        );
     }
     #[test]
     fn relative_import_follows_rename() {
         let (_d, p, _, pl) = plan_for(
-            &[("src/bla/bla.ts", "export const bla = 1;\n"), ("src/main.ts", "import { bla } from \"./bla/bla\";\n")],
+            &[
+                ("src/bla/bla.ts", "export const bla = 1;\n"),
+                ("src/main.ts", "import { bla } from \"./bla/bla\";\n"),
+            ],
             r#"["variable","file","folder"]"#,
             "[]",
         );
-        assert_eq!(out(&p, &pl, "src/main.ts"), "import { hello } from \"./hello/hello\";\n");
+        assert_eq!(
+            out(&p, &pl, "src/main.ts"),
+            "import { hello } from \"./hello/hello\";\n"
+        );
+    }
+    #[test]
+    fn collision_with_external_target() {
+        let src = "import { hello } from \"lib\";\nfunction bla() { return hello(); }\nbla();\n";
+        let (_d, p, c, pl) = plan_for(
+            &[("a.ts", src)],
+            r#"["function","variable","parameter","type","field"]"#,
+            "[]",
+        );
+        assert!(
+            collisions(&p, &c, &pl)
+                .iter()
+                .any(|f| f.code == "collision")
+        );
+    }
+    #[test]
+    fn collision_with_disabled_kind_target() {
+        let (_d, p, c, pl) = plan_for(
+            &[("a.ts", "const hello = 1;\nfunction bla() {}\nbla();\n")],
+            r#"["function"]"#,
+            "[]",
+        );
+        assert!(
+            collisions(&p, &c, &pl)
+                .iter()
+                .any(|f| f.code == "collision" && f.line == 1)
+        );
+    }
+    #[test]
+    fn destructuring_follows_field() {
+        let src = "interface Opts { blaSize: number }\nfunction f(o: Opts) { const { blaSize } = o; return blaSize; }\nfunction g({ blaSize }: Opts) { return blaSize; }\n";
+        let (_d, p, _, pl) = plan_for(&[("a.ts", src)], r#"["field"]"#, "[]");
+        assert_eq!(out(&p, &pl, "a.ts"), src.replace("blaSize", "helloSize"));
+    }
+    #[test]
+    fn unrewritten_relative_import_warns() {
+        let (_d, _, _, pl) = plan_for(
+            &[("a.ts", "import x from \"./bla\";\n")],
+            r#"["variable","file"]"#,
+            "[]",
+        );
+        assert_eq!(codes(&pl), vec![(1, 18, "import")]);
+    }
+    #[test]
+    fn yaml_block_scalar_is_string() {
+        let (_d, p, _, pl) = plan_for(
+            &[("v.yml", "script: |\n  run bla now\n")],
+            r#"["string"]"#,
+            "[]",
+        );
+        assert_eq!(out(&p, &pl, "v.yml"), "script: |\n  run hello now\n");
     }
     #[test]
     fn parse_error_is_warning() {

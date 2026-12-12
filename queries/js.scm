@@ -8,7 +8,7 @@
 (field_definition property: (property_identifier) @def.field)
 (pair key: (property_identifier) @def.field)
 (labeled_statement label: (statement_identifier) @def.label)
-[(identifier) (property_identifier) (shorthand_property_identifier) (statement_identifier)] @name
+[(identifier) (property_identifier) (shorthand_property_identifier) (shorthand_property_identifier_pattern) (statement_identifier)] @name
 (string_fragment) @text.string
 (comment) @text.comment
 (import_statement source: (string (string_fragment) @import))

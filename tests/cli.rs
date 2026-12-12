@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn fixture(lang: &str, side: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(lang).join(side)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(lang)
+        .join(side)
 }
 
 fn copy_dir(from: &Path, to: &Path) {
@@ -27,7 +30,12 @@ fn copy_fixture(lang: &str, side: &str) -> tempfile::TempDir {
 }
 
 fn lexmorph(dir: &Path, args: &[&str]) -> (i32, String) {
-    let o = Command::new(env!("CARGO_BIN_EXE_lexmorph")).args(args).current_dir(dir).env("NO_COLOR", "1").output().unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_lexmorph"))
+        .args(args)
+        .current_dir(dir)
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
     let out = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
     (o.status.code().unwrap_or(-1), out)
 }
@@ -39,7 +47,10 @@ fn tree(root: &Path) -> BTreeMap<PathBuf, String> {
             if p.is_dir() {
                 walk(root, &p, out);
             } else {
-                out.insert(p.strip_prefix(root).unwrap().to_path_buf(), fs::read_to_string(&p).unwrap());
+                out.insert(
+                    p.strip_prefix(root).unwrap().to_path_buf(),
+                    fs::read_to_string(&p).unwrap(),
+                );
             }
         }
     }
@@ -74,7 +85,10 @@ fn ts_dry_run_changes_nothing() {
     let d = copy_fixture("ts", "input");
     let (code, out) = lexmorph(d.path(), &["run"]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("src/bla/bla.ts → src/hello/hello.ts") && out.contains("+export const hello"), "{out}");
+    assert!(
+        out.contains("src/bla/bla.ts → src/hello/hello.ts") && out.contains("+export const hello"),
+        "{out}"
+    );
     assert_tree_eq(d.path(), &fixture("ts", "input"));
 }
 
@@ -96,7 +110,10 @@ fn ts_lint() {
     assert!(out.contains("rename"), "{out}");
     let (code, out) = lexmorph(copy_fixture("ts", "expected").path(), &["lint"]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("external") && out.contains("possible"), "{out}");
+    assert!(
+        out.contains("external") && out.contains("possible"),
+        "{out}"
+    );
     let d = copy_fixture("ts", "input");
     assert_eq!(lexmorph(d.path(), &["lint", "--fix"]).0, 0);
     assert_tree_eq(d.path(), &fixture("ts", "expected"));
@@ -114,9 +131,27 @@ fn collision_blocks_write() {
 
 #[test]
 fn json_format() {
-    let (_, out) = lexmorph(copy_fixture("ts", "input").path(), &["run", "--format", "json"]);
+    let (_, out) = lexmorph(
+        copy_fixture("ts", "input").path(),
+        &["run", "--format", "json"],
+    );
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert!(v["findings"].is_array() && v["files"].is_object());
+}
+
+#[test]
+fn json_with_verify_stays_valid_json() {
+    let d = copy_fixture("ts", "input");
+    let cfg = d.path().join("lexmorph.toml");
+    let s = fs::read_to_string(&cfg).unwrap() + "verify = \"echo noise\"\n";
+    fs::write(&cfg, s).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_lexmorph"))
+        .args(["run", "--write", "--format", "json"])
+        .current_dir(d.path())
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["verify"][0]["ok"], true);
 }
 
 #[test]

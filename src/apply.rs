@@ -1,12 +1,12 @@
 use crate::config::Config;
-use crate::plan::{apply_edits, Plan};
+use crate::plan::{Plan, apply_edits};
 use crate::scan::Project;
 use std::collections::BTreeSet;
 use std::fs;
 
 pub fn write(p: &Project, plan: &Plan) -> std::io::Result<()> {
     for (path, edits) in &plan.edits {
-        let src = &p.scans.iter().find(|s| &s.rel == path).expect("scanned").src;
+        let src = &p.scan(path).src;
         fs::write(p.root.join(path), apply_edits(src, edits))?;
     }
     for (old, new) in &plan.files {
@@ -37,7 +37,14 @@ pub fn verify(p: &Project, cfg: &Config, plan: &Plan) -> Vec<(String, bool)> {
         .filter_map(|r| cfg.rules[r].verify.clone())
         .filter(|cmd| seen.insert(cmd.clone()))
         .map(|cmd| {
-            let ok = std::process::Command::new("sh").arg("-c").arg(&cmd).current_dir(&p.root).status().is_ok_and(|s| s.success());
+            // child stdout goes to stderr so `--format json` stdout stays parseable
+            let ok = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(&cmd)
+                .current_dir(&p.root)
+                .stdout(std::io::stderr())
+                .status()
+                .is_ok_and(|s| s.success());
             (cmd, ok)
         })
         .collect()

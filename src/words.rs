@@ -30,11 +30,21 @@ pub struct Hit {
 
 impl Pair {
     pub fn new(from: &str, to: &str) -> Pair {
-        let split = |s: &str| s.split_whitespace().map(|w| w.to_ascii_lowercase()).collect();
-        Pair { from: split(from), to: split(to) }
+        let split = |s: &str| {
+            s.split_whitespace()
+                .map(|w| w.to_ascii_lowercase())
+                .collect()
+        };
+        Pair {
+            from: split(from),
+            to: split(to),
+        }
     }
     pub fn reversed(&self) -> Pair {
-        Pair { from: self.to.clone(), to: self.from.clone() }
+        Pair {
+            from: self.to.clone(),
+            to: self.from.clone(),
+        }
     }
 }
 
@@ -53,7 +63,11 @@ fn case_of(s: &str) -> Option<Case> {
         Some(Case::Lower)
     } else if rest.iter().all(u8::is_ascii_uppercase) {
         // single uppercase letter ("B") reads as Title, not Upper
-        Some(if rest.is_empty() { Case::Title } else { Case::Upper })
+        Some(if rest.is_empty() {
+            Case::Title
+        } else {
+            Case::Upper
+        })
     } else if rest.iter().all(u8::is_ascii_lowercase) {
         Some(Case::Title)
     } else {
@@ -123,7 +137,9 @@ fn render(text: &str, range: Range<usize>, case: Case, to: &[String]) -> String 
     };
     let title = |w: &str| {
         let mut c = w.chars();
-        c.next().map(|f| f.to_ascii_uppercase().to_string() + c.as_str()).unwrap_or_default()
+        c.next()
+            .map(|f| f.to_ascii_uppercase().to_string() + c.as_str())
+            .unwrap_or_default()
     };
     to.iter()
         .enumerate()
@@ -152,7 +168,10 @@ pub fn find(text: &str, pairs: &[Pair], mode: Mode) -> Vec<Hit> {
     'outer: while i < segs.len() {
         for p in pairs {
             let n = p.from.len();
-            if n > 0 && i + n <= segs.len() && (0..n).all(|k| lower[segs[i + k].clone()] == p.from[k]) {
+            if n > 0
+                && i + n <= segs.len()
+                && (0..n).all(|k| lower[segs[i + k].clone()] == p.from[k])
+            {
                 let range = segs[i].start..segs[i + n - 1].end;
                 let kind = kind_for(text, range.clone(), &text[segs[i].clone()], &p.to);
                 hits.push(Hit { range, kind });
@@ -169,7 +188,10 @@ pub fn find(text: &str, pairs: &[Pair], mode: Mode) -> Vec<Hit> {
         }
         for (at, _) in lower.match_indices(&needle) {
             let range = at..at + needle.len();
-            if hits.iter().any(|h| h.range.start < range.end && range.start < h.range.end) {
+            if hits
+                .iter()
+                .any(|h| h.range.start < range.end && range.start < h.range.end)
+            {
                 continue;
             }
             let kind = match mode {
@@ -215,20 +237,44 @@ mod tests {
         assert_eq!(r("Bla", "bla", "hello", Segment), "Hello");
         assert_eq!(r("XMLBlaParser", "bla", "hello", Segment), "XMLHelloParser");
         assert_eq!(r("bla2go", "bla", "hello", Segment), "hello2go");
-        assert_eq!(r("// the bla handler", "bla", "hello", Segment), "// the hello handler");
+        assert_eq!(
+            r("// the bla handler", "bla", "hello", Segment),
+            "// the hello handler"
+        );
         assert_eq!(r("acme/bla:1.0", "bla", "hello", Segment), "acme/hello:1.0");
     }
     #[test]
     fn possible_and_substring() {
         let p = [Pair::new("bla", "hello")];
-        assert_eq!(find("tabla", &p, Segment), vec![Hit { range: 2..5, kind: HitKind::Possible }]);
-        assert_eq!(find("Blazor", &p, Segment), vec![Hit { range: 0..3, kind: HitKind::Possible }]);
+        assert_eq!(
+            find("tabla", &p, Segment),
+            vec![Hit {
+                range: 2..5,
+                kind: HitKind::Possible
+            }]
+        );
+        assert_eq!(
+            find("Blazor", &p, Segment),
+            vec![Hit {
+                range: 0..3,
+                kind: HitKind::Possible
+            }]
+        );
         assert_eq!(r("tabla", "bla", "hello", Substring), "tahello");
-        assert_eq!(find("xbLa", &p, Substring), vec![Hit { range: 1..4, kind: HitKind::MixedCase }]);
+        assert_eq!(
+            find("xbLa", &p, Substring),
+            vec![Hit {
+                range: 1..4,
+                kind: HitKind::MixedCase
+            }]
+        );
     }
     #[test]
     fn multiword_target() {
-        assert_eq!(r("getBlaById", "bla", "hello world", Segment), "getHelloWorldById");
+        assert_eq!(
+            r("getBlaById", "bla", "hello world", Segment),
+            "getHelloWorldById"
+        );
         assert_eq!(r("bla_id", "bla", "hello world", Segment), "hello_world_id");
         assert_eq!(r("BLA", "bla", "hello world", Segment), "HELLO_WORLD");
         assert_eq!(r("bla-x", "bla", "hello world", Segment), "hello-world-x");
@@ -236,9 +282,18 @@ mod tests {
     }
     #[test]
     fn multiword_source() {
-        assert_eq!(r("userProfileId", "user profile", "account", Segment), "accountId");
-        assert_eq!(r("USER_PROFILE", "user profile", "account", Segment), "ACCOUNT");
-        assert_eq!(r("user_profile", "user profile", "account", Segment), "account");
+        assert_eq!(
+            r("userProfileId", "user profile", "account", Segment),
+            "accountId"
+        );
+        assert_eq!(
+            r("USER_PROFILE", "user profile", "account", Segment),
+            "ACCOUNT"
+        );
+        assert_eq!(
+            r("user_profile", "user profile", "account", Segment),
+            "account"
+        );
     }
     #[test]
     fn unicode_offsets() {
@@ -246,6 +301,9 @@ mod tests {
     }
     #[test]
     fn reversed_pair() {
-        assert_eq!(Pair::new("bla", "hello world").reversed(), Pair::new("hello world", "bla"));
+        assert_eq!(
+            Pair::new("bla", "hello world").reversed(),
+            Pair::new("hello world", "bla")
+        );
     }
 }

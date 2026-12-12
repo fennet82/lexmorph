@@ -17,8 +17,13 @@ pub enum Lang {
 
 macro_rules! query {
     ($lang:expr, $file:literal) => {{
-        static Q: LazyLock<Query> =
-            LazyLock::new(|| Query::new(&$lang.language(), include_str!(concat!("../queries/", $file))).expect($file));
+        static Q: LazyLock<Query> = LazyLock::new(|| {
+            Query::new(
+                &$lang.language(),
+                include_str!(concat!("../queries/", $file)),
+            )
+            .expect($file)
+        });
         &Q
     }};
 }
