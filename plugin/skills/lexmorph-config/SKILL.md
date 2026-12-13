@@ -20,8 +20,9 @@ Wait for it to be installed before going on.
 ## 2. Get the words
 
 You need `from` and `to`: ASCII letters and digits, lowercase. A multi-word term is written with
-single spaces (`from = "user id"`, `to = "account id"`) and matches `userId`, `user_id`, `USER_ID`,
-`user-id`. Ask if the user didn't give them. Several `[[words]]` pairs are fine.
+single spaces (`from = "user id"`, `to = "account key"`) and matches `userId`, `user_id`, `USER_ID`,
+`get_user_id`. A word may not appear on both sides (`user id` → `account id` is rejected, so the
+rename stays reversible). Ask if the user didn't give them. Several `[[words]]` pairs are fine.
 
 ## 3. Inventory the repository
 
