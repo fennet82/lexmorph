@@ -9,7 +9,7 @@ rust-version = "1.100"
 
 [dependencies]
 anyhow = "1.0.105"
-clap = { version = "4.6.10", features = ["derive"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
 globset = "0.4.22"
 ignore = "0.4.35"
 owo-colors = "4.4.2"
@@ -52,6 +52,7 @@ tree-sitter-toml-ng = "0.7.0"
 tree-sitter-typescript = "0.23.2"
 tree-sitter-xml = "0.7.0"
 tree-sitter-yaml = "0.7.2"
+thiserror = "2.0.21"
 
 [dev-dependencies]
 tempfile = "3.27.0"

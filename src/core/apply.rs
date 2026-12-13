@@ -1,6 +1,6 @@
 use crate::config::Config;
-use crate::plan::{Plan, apply_edits};
-use crate::scan::Project;
+use crate::core::plan::{Plan, apply_edits};
+use crate::core::scan::Project;
 use std::collections::BTreeSet;
 use std::fs;
 

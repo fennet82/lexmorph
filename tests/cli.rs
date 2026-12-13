@@ -333,7 +333,13 @@ fn skill_config_template_parses() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("plugin/skills/lexmorph-config/SKILL.md"),
     )
     .unwrap();
-    let toml = skill.split("```toml\n").nth(1).unwrap().split("```").next().unwrap();
+    let toml = skill
+        .split("```toml\n")
+        .nth(1)
+        .unwrap()
+        .split("```")
+        .next()
+        .unwrap();
     let d = tempfile::tempdir().unwrap();
     fs::write(d.path().join("lexmorph.toml"), toml).unwrap();
     let (code, out) = lexmorph(d.path(), &["run"]);

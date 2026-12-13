@@ -1,4 +1,4 @@
-use crate::words::{Mode, Pair};
+use crate::core::words::{Mode, Pair};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};

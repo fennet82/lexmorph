@@ -1,5 +1,5 @@
-use lexmorph_grammars::{ASTRO, DOCKERFILE, LESS, SCSS, VUE};
 use crate::config::Kind;
+use lexmorph_grammars::{ASTRO, DOCKERFILE, LESS, SCSS, VUE};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{LazyLock, OnceLock};
@@ -28,7 +28,7 @@ macro_rules! lang {
             prefixes: &[$($pre),*],
             contract: $contract,
             language: || $lang.into(),
-            query_src: concat!($(include_str!(concat!("../queries/", $q))),+),
+            query_src: concat!($(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/queries/", $q))),+),
         }
     };
 }

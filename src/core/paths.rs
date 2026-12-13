@@ -1,7 +1,7 @@
 use crate::config::{Config, Kind};
-use crate::plan::{Finding, Severity};
-use crate::scan::Project;
-use crate::words::{HitKind, Mode, find};
+use crate::core::plan::{Finding, Severity};
+use crate::core::scan::Project;
+use crate::core::words::{HitKind, Mode, find};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -9,7 +9,7 @@ fn renamed(name: &str, cfg: &Config, mode: Mode) -> Option<String> {
     let hits = find(name, &cfg.pairs, mode);
     hits.iter()
         .any(|h| matches!(h.kind, HitKind::Rename(_)))
-        .then(|| crate::words::apply(name, &hits))
+        .then(|| crate::core::words::apply(name, &hits))
 }
 
 /// `path` with every ancestor folder in `dirs` (old full path -> new name) renamed.
@@ -217,7 +217,7 @@ mod tests {
             "keep = {keep}\n[[words]]\nfrom = \"bla\"\nto = \"hello\"\n[files.\"**/*.ts\"]\nkinds = [\"file\", \"folder\"]\n"
         );
         let c = Config::parse(&cfg).unwrap();
-        let p = crate::scan::project(d.path(), &c);
+        let p = crate::core::scan::project(d.path(), &c);
         (d, p, c)
     }
     fn map(xs: &[(&str, &str)]) -> BTreeMap<PathBuf, PathBuf> {
@@ -303,7 +303,7 @@ mod tests {
     fn folder_with_ignored_file_is_flagged() {
         let (d, _, c) = proj(&["src/bla/bla.ts", "src/bla/secret.ts"], "[]");
         std::fs::write(d.path().join(".gitignore"), "secret.ts\n").unwrap();
-        let p = crate::scan::project(d.path(), &c);
+        let p = crate::core::scan::project(d.path(), &c);
         let (_, folders, findings) = plan_renames(&p, &c);
         assert!(folders.is_empty());
         assert_eq!(findings[0].code, "folder-scope");
@@ -321,7 +321,7 @@ mod tests {
             "x",
         )
         .unwrap();
-        let p = crate::scan::project(d.path(), &c);
+        let p = crate::core::scan::project(d.path(), &c);
         let (files, _, findings) = plan_renames(&p, &c);
         assert!(
             files.is_empty() && findings.is_empty(),

@@ -1,6 +1,6 @@
 use crate::config::{Config, Kind};
-use crate::scan::{Cap, Project};
-use crate::words::{HitKind, find, token};
+use crate::core::scan::{Cap, Project};
+use crate::core::words::{HitKind, find, token};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
@@ -57,7 +57,7 @@ fn kinds_str<'a>(ks: impl IntoIterator<Item = &'a Kind>) -> String {
 }
 
 pub fn build(p: &Project, cfg: &Config) -> Plan {
-    let (files, folders, rename_findings) = crate::paths::plan_renames(p, cfg);
+    let (files, folders, rename_findings) = crate::core::paths::plan_renames(p, cfg);
     let mut table: HashMap<&str, BTreeSet<Kind>> = HashMap::new();
     for s in &p.scans {
         for o in &s.occs {
@@ -99,7 +99,7 @@ pub fn build(p: &Project, cfg: &Config) -> Plan {
             if (o.cap == Cap::Import && relative) || o.cap == Cap::Include {
                 // `#include "x.h"` is relative to the including file even without `./`
                 let spec = if relative { t.to_string() } else { format!("./{t}") };
-                let rewritten = crate::paths::rewrite_specifier(&s.rel, &spec, &files, &folders)
+                let rewritten = crate::core::paths::rewrite_specifier(&s.rel, &spec, &files, &folders)
                     .map(|n| if relative { n } else { n.trim_start_matches("./").to_string() });
                 if let Some(new) = rewritten {
                     let edit = Edit { range: o.range.clone(), old: t.to_string(), new, kind: Kind::File };
@@ -173,7 +173,7 @@ pub fn build(p: &Project, cfg: &Config) -> Plan {
             }
         }
         // renames in contract languages change something outside the repo
-        if let Some(what) = crate::lang::Lang::from_path(&s.rel).and_then(|l| l.spec().contract) {
+        if let Some(what) = crate::core::lang::Lang::from_path(&s.rel).and_then(|l| l.spec().contract) {
             let edits = plan.edits.get(&s.rel).cloned().unwrap_or_default();
             for e in edits.iter().filter(|e| !matches!(e.kind, Kind::Comment | Kind::Text)) {
                 let msg = format!("renaming \"{}\" changes a {what} contract", e.old);
@@ -193,7 +193,7 @@ pub fn build(p: &Project, cfg: &Config) -> Plan {
         plan.findings.extend(f.findings);
     }
     for (old, new) in &plan.files {
-        let what = crate::lang::Lang::from_path(old).and_then(|l| l.spec().contract);
+        let what = crate::core::lang::Lang::from_path(old).and_then(|l| l.spec().contract);
         if let Some(what) = what.filter(|_| old.file_name() != new.file_name()) {
             plan.findings.push(Finding {
                 path: old.clone(),
@@ -216,182 +216,9 @@ pub fn build(p: &Project, cfg: &Config) -> Plan {
 /// Existing occurrences of the target word: what a forward run would collide with.
 /// Two kinds: target-word hits a reverse run would rename (forward would not be undoable),
 /// and existing names, of any kind or external, equal to a name forward would produce (duplicates).
-pub fn collisions(p: &Project, cfg: &Config, plan: &Plan) -> Vec<Finding> {
-    let rev = build(p, &cfg.reversed());
-    let mut out = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    let mut push = |out: &mut Vec<Finding>, s: &crate::scan::FileScan, at: usize| {
-        let (line, col) = s.line_col(at);
-        if seen.insert((s.rel.clone(), line, col)) {
-            let message = format!(
-                "\"{}\" already exists; add it to keep or rename it",
-                &s.src[token(&s.src, at..at)]
-            );
-            out.push(Finding {
-                path: s.rel.clone(),
-                line,
-                col,
-                severity: Severity::Error,
-                code: "collision",
-                message,
-            });
-        }
-    };
-    for (path, edits) in &rev.edits {
-        for e in edits {
-            push(&mut out, p.scan(path), e.range.start);
-        }
-    }
-    use rayon::prelude::*;
-    let is_ident = |c: Cap| matches!(c, Cap::Def(_) | Cap::Name);
-    // plan.edits are sorted by start (see build)
-    let edits_in = |s: &crate::scan::FileScan, r: &Range<usize>| -> &[Edit] {
-        let all = plan.edits.get(&s.rel).map(Vec::as_slice).unwrap_or(&[]);
-        let from = all.partition_point(|e| e.range.start < r.start);
-        let n = all[from..]
-            .iter()
-            .take_while(|e| e.range.end <= r.end)
-            .count();
-        &all[from..from + n]
-    };
-    // every identifier text forward would produce
-    let produced: std::collections::HashSet<String> = p
-        .scans
-        .par_iter()
-        .flat_map_iter(|s| {
-            s.occs
-                .iter()
-                .filter(|o| is_ident(o.cap))
-                .filter_map(move |o| {
-                    let inside = edits_in(s, &o.range);
-                    (!inside.is_empty()).then(|| {
-                        let mut t = s.src[o.range.clone()].to_string();
-                        for e in inside.iter().rev() {
-                            t.replace_range(
-                                e.range.start - o.range.start..e.range.end - o.range.start,
-                                &e.new,
-                            );
-                        }
-                        t
-                    })
-                })
-        })
-        .collect();
-    // existing, untouched identifiers equal to one of them
-    let clashes: Vec<(&crate::scan::FileScan, usize)> = p
-        .scans
-        .par_iter()
-        .flat_map_iter(|s| {
-            s.occs
-                .iter()
-                .filter(|o| is_ident(o.cap))
-                .filter(|o| {
-                    let t = &s.src[o.range.clone()];
-                    produced.contains(t)
-                        && !cfg.keep.contains(t)
-                        && edits_in(s, &o.range).is_empty()
-                })
-                .map(move |o| (s, o.range.start))
-        })
-        .collect();
-    for (s, at) in clashes {
-        push(&mut out, s, at);
-    }
-    // files that only move with their folder are covered by the folder's finding
-    let own = rev
-        .files
-        .iter()
-        .filter(|(o, n)| o.file_name() != n.file_name())
-        .map(|(o, _)| o);
-    for old in own.chain(rev.folders.keys()) {
-        let message = format!(
-            "\"{}\" already exists; add it to keep or rename it",
-            old.display()
-        );
-        out.push(Finding {
-            path: old.clone(),
-            line: 0,
-            col: 0,
-            severity: Severity::Error,
-            code: "collision",
-            message,
-        });
-    }
-    out
-}
-
-/// Every planned change, reported as an error: what `lint` fails on.
-pub fn lint_findings(p: &Project, plan: &Plan) -> Vec<Finding> {
-    let mut out = Vec::new();
-    for (path, edits) in &plan.edits {
-        let s = p.scan(path);
-        for e in edits {
-            let (line, col) = s.line_col(e.range.start);
-            let message = format!("\"{}\" → \"{}\" ({})", e.old, e.new, e.kind.as_str());
-            out.push(Finding {
-                path: path.clone(),
-                line,
-                col,
-                severity: Severity::Error,
-                code: "rename",
-                message,
-            });
-        }
-    }
-    for (old, new) in plan.files.iter().chain(&plan.folders) {
-        let message = format!("rename to {}", new.display());
-        out.push(Finding {
-            path: old.clone(),
-            line: 0,
-            col: 0,
-            severity: Severity::Error,
-            code: "rename",
-            message,
-        });
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use std::path::Path;
-
-    fn plan_for(
-        files: &[(&str, &str)],
-        kinds: &str,
-        keep: &str,
-    ) -> (tempfile::TempDir, Project, Config, Plan) {
-        let d = tempfile::tempdir().unwrap();
-        for (f, s) in files {
-            let p = d.path().join(f);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, s).unwrap();
-        }
-        let cfg = format!(
-            "keep = {keep}\n[[words]]\nfrom = \"bla\"\nto = \"hello\"\n[files.\"**/*\"]\nkinds = {kinds}\n"
-        );
-        let c = Config::parse(&cfg).unwrap();
-        let p = crate::scan::project(d.path(), &c);
-        let pl = build(&p, &c);
-        (d, p, c, pl)
-    }
-    fn out(p: &Project, plan: &Plan, f: &str) -> String {
-        let s = p.scans.iter().find(|s| s.rel == Path::new(f)).unwrap();
-        apply_edits(
-            &s.src,
-            plan.edits
-                .get(Path::new(f))
-                .map(Vec::as_slice)
-                .unwrap_or(&[]),
-        )
-    }
-    fn codes(plan: &Plan) -> Vec<(usize, usize, &str)> {
-        plan.findings
-            .iter()
-            .map(|f| (f.line, f.col, f.code))
-            .collect()
-    }
+    use crate::core::testkit::*;
 
     const EX: &str = "const bla = (BLA: string) => { Bla: BLA };\n";
     #[test]
@@ -467,20 +294,6 @@ mod tests {
         assert_eq!(out(&p, &pl, "a.ts"), "const café = 1; const hello = 2;\n");
     }
     #[test]
-    fn collision_detected() {
-        let (_d, p, c, _) = plan_for(
-            &[("a.ts", "const hello = 1; const bla = 2;\n")],
-            r#"["variable"]"#,
-            "[]",
-        );
-        let pl = build(&p, &c);
-        let f = collisions(&p, &c, &pl);
-        assert_eq!(
-            (f.len(), f[0].line, f[0].col, f[0].code, f[0].severity),
-            (1, 1, 7, "collision", Severity::Error)
-        );
-    }
-    #[test]
     fn relative_import_follows_rename() {
         let (_d, p, _, pl) = plan_for(
             &[
@@ -493,33 +306,6 @@ mod tests {
         assert_eq!(
             out(&p, &pl, "src/main.ts"),
             "import { hello } from \"./hello/hello\";\n"
-        );
-    }
-    #[test]
-    fn collision_with_external_target() {
-        let src = "import { hello } from \"lib\";\nfunction bla() { return hello(); }\nbla();\n";
-        let (_d, p, c, pl) = plan_for(
-            &[("a.ts", src)],
-            r#"["function","variable","parameter","type","field"]"#,
-            "[]",
-        );
-        assert!(
-            collisions(&p, &c, &pl)
-                .iter()
-                .any(|f| f.code == "collision")
-        );
-    }
-    #[test]
-    fn collision_with_disabled_kind_target() {
-        let (_d, p, c, pl) = plan_for(
-            &[("a.ts", "const hello = 1;\nfunction bla() {}\nbla();\n")],
-            r#"["function"]"#,
-            "[]",
-        );
-        assert!(
-            collisions(&p, &c, &pl)
-                .iter()
-                .any(|f| f.code == "collision" && f.line == 1)
         );
     }
     #[test]

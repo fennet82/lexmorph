@@ -1,5 +1,5 @@
-use crate::plan::{Finding, Plan, Severity, apply_edits};
-use crate::scan::Project;
+use crate::core::plan::{Finding, Plan, Severity, apply_edits};
+use crate::core::scan::Project;
 use owo_colors::OwoColorize;
 use std::fmt::Write;
 
@@ -117,7 +117,7 @@ pub fn json(plan: &Plan, findings: &[Finding], verify: &[(String, bool)]) -> Str
     struct Out<'a> {
         findings: &'a [Finding],
         verify: Vec<Verify<'a>>,
-        edits: &'a std::collections::BTreeMap<std::path::PathBuf, Vec<crate::plan::Edit>>,
+        edits: &'a std::collections::BTreeMap<std::path::PathBuf, Vec<crate::core::plan::Edit>>,
         files: &'a std::collections::BTreeMap<std::path::PathBuf, std::path::PathBuf>,
         folders: &'a std::collections::BTreeMap<std::path::PathBuf, std::path::PathBuf>,
     }
@@ -137,7 +137,7 @@ pub fn json(plan: &Plan, findings: &[Finding], verify: &[(String, bool)]) -> Str
 
 /// Supported languages, for people (`pretty`) and for tooling (`json`).
 pub fn languages(json: bool) -> String {
-    use crate::lang::{LANGS, Lang, injects, kinds};
+    use crate::core::lang::{LANGS, Lang, injects, kinds};
     let rows: Vec<_> = (0..LANGS.len())
         .map(|i| {
             let s = Lang(i).spec();
