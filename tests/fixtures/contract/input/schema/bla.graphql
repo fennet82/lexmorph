@@ -1,0 +1,3 @@
+# bla schema
+type BlaUser { blaName: String }
+type Query { bla(blaId: ID!): BlaUser }

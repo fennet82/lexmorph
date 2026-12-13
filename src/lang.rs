@@ -64,6 +64,9 @@ pub static LANGS: &[LangSpec] = &[
     lang!("css", ["css"], [], [], None, tree_sitter_css::LANGUAGE, "css.scm"),
     lang!("scss", ["scss"], [], [], None, SCSS, "scss.scm"),
     lang!("less", ["less"], [], [], None, LESS, "less.scm"),
+    lang!("sql", ["sql"], [], [], Some("database schema"), tree_sitter_sequel::LANGUAGE, "sql.scm"),
+    lang!("graphql", ["graphql", "gql"], [], [], Some("API"), tree_sitter_graphql::LANGUAGE, "graphql.scm"),
+    lang!("protobuf", ["proto"], [], [], Some("wire"), tree_sitter_proto::LANGUAGE, "proto.scm"),
     lang!("dockerfile", ["dockerfile"], ["Dockerfile"], ["Dockerfile."], None, DOCKERFILE, "dockerfile.scm"),
 ];
 

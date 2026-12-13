@@ -1,0 +1,6 @@
+syntax = "proto3";
+package acme.bla;
+import "blalib/common.proto";
+// hello request
+message HelloRequest { string hello_id = 1; }
+service HelloService { rpc GetHello(HelloRequest) returns (HelloRequest); }

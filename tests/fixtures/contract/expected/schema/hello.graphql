@@ -1,0 +1,3 @@
+# hello schema
+type HelloUser { helloName: String }
+type Query { hello(helloId: ID!): HelloUser }

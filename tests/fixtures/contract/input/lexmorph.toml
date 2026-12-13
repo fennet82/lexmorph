@@ -1,0 +1,6 @@
+[[words]]
+from = "bla"
+to = "hello"
+
+[files."**/*.{sql,graphql,proto}"]
+kinds = ["type", "field", "function", "parameter", "comment", "file"]

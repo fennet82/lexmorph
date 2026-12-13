@@ -264,3 +264,17 @@ fn docker_fixture() {
 fn styles_fixture() {
     fixture_round_trip("styles", &["import"]);
 }
+
+#[test]
+fn contract_fixture() {
+    fixture_round_trip("contract", &["import"]);
+}
+
+#[test]
+fn contract_file_rename_warns() {
+    let (_, out) = lexmorph(copy_fixture("contract", "input").path(), &["run"]);
+    for w in ["contract", "wire", "API", "database"] {
+        assert!(out.contains(w), "missing {w}:\n{out}");
+    }
+    assert!(out.contains("schema/bla.proto\n  0:0"), "{out}");
+}
