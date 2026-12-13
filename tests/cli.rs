@@ -326,3 +326,16 @@ fn markup_fixture() {
 fn sfc_fixture() {
     fixture_round_trip("sfc", &[]);
 }
+
+#[test]
+fn skill_config_template_parses() {
+    let skill = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("plugin/skills/lexmorph-config/SKILL.md"),
+    )
+    .unwrap();
+    let toml = skill.split("```toml\n").nth(1).unwrap().split("```").next().unwrap();
+    let d = tempfile::tempdir().unwrap();
+    fs::write(d.path().join("lexmorph.toml"), toml).unwrap();
+    let (code, out) = lexmorph(d.path(), &["run"]);
+    assert_eq!(code, 0, "{out}");
+}

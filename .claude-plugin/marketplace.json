@@ -1,0 +1,11 @@
+{
+  "name": "lexmorph",
+  "owner": { "name": "fennet82" },
+  "plugins": [
+    {
+      "name": "lexmorph",
+      "source": "./plugin",
+      "description": "Analyze a repository and generate a lexmorph.toml for renaming a word across the codebase"
+    }
+  ]
+}
