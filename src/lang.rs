@@ -148,8 +148,24 @@ pub fn kinds(lang: Lang) -> BTreeSet<Kind> {
     lang.query()
         .capture_names()
         .iter()
-        .filter_map(|c| c.strip_prefix("def.").or_else(|| c.strip_prefix("text.")))
+        .filter_map(|c| match *c {
+            "classes" => Some("selector"), // class tokens rename stylesheet selectors
+            c => c.strip_prefix("def.").or_else(|| c.strip_prefix("text.")),
+        })
         .filter_map(Kind::parse)
+        .collect()
+}
+
+/// Languages this one embeds; "fenced code" when the language comes from the source text.
+pub fn injects(lang: Lang) -> BTreeSet<&'static str> {
+    lang.query()
+        .capture_names()
+        .iter()
+        .filter_map(|c| match c.strip_prefix("inject.")? {
+            "lang" => None,
+            "content" => Some("fenced code"),
+            n => Some(n),
+        })
         .collect()
 }
 

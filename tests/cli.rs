@@ -229,6 +229,39 @@ fn languages_lists_json() {
             .iter()
             .any(|k| k == "function")
     );
+    let vue = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["name"] == "vue")
+        .unwrap();
+    assert!(
+        vue["kinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|k| k == "selector"),
+        "{vue}"
+    );
+    let injects = vue["injects"].as_array().unwrap();
+    assert!(
+        injects.iter().any(|k| k == "typescript") && injects.iter().any(|k| k == "scss"),
+        "{vue}"
+    );
+    let md = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["name"] == "markdown")
+        .unwrap();
+    assert!(
+        md["injects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|k| k == "fenced code"),
+        "{md}"
+    );
 }
 
 #[test]

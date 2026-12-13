@@ -137,7 +137,7 @@ pub fn json(plan: &Plan, findings: &[Finding], verify: &[(String, bool)]) -> Str
 
 /// Supported languages, for people (`pretty`) and for tooling (`json`).
 pub fn languages(json: bool) -> String {
-    use crate::lang::{LANGS, Lang, kinds};
+    use crate::lang::{LANGS, Lang, injects, kinds};
     let rows: Vec<_> = (0..LANGS.len())
         .map(|i| {
             let s = Lang(i).spec();
@@ -148,20 +148,20 @@ pub fn languages(json: bool) -> String {
                 .chain(s.prefixes.iter().map(|p| format!("{p}*")))
                 .collect();
             let kinds: Vec<&str> = kinds(Lang(i)).into_iter().map(|k| k.as_str()).collect();
-            (s, files, kinds)
+            (s, files, kinds, injects(Lang(i)))
         })
         .collect();
     if json {
         let v: Vec<_> = rows
             .iter()
-            .map(|(s, files, kinds)| {
-                serde_json::json!({ "name": s.name, "extensions": s.exts, "files": files, "kinds": kinds, "contract": s.contract })
+            .map(|(s, files, kinds, injects)| {
+                serde_json::json!({ "name": s.name, "extensions": s.exts, "files": files, "kinds": kinds, "contract": s.contract, "injects": injects })
             })
             .collect();
         return serde_json::to_string_pretty(&v).expect("serializes") + "\n";
     }
     let mut out = String::new();
-    for (s, files, kinds) in rows {
+    for (s, files, kinds, injects) in rows {
         let exts: Vec<String> = s
             .exts
             .iter()
@@ -172,9 +172,17 @@ pub fn languages(json: bool) -> String {
             .contract
             .map(|c| format!("  [contract: {c}]"))
             .unwrap_or_default();
+        let injects = if injects.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "  [embeds: {}]",
+                injects.into_iter().collect::<Vec<_>>().join(", ")
+            )
+        };
         let _ = writeln!(
             out,
-            "{:<12} {:<40} {}{contract}",
+            "{:<12} {:<40} {}{contract}{injects}",
             s.name,
             exts.join(" "),
             kinds.join(" ")
