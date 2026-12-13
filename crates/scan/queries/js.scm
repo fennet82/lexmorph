@@ -21,5 +21,5 @@
      (namespace_import (identifier) @external)
      (named_imports (import_specifier alias: (identifier) @external))
      (named_imports (import_specifier !alias name: (identifier) @external))])
-  source: (string (string_fragment) @_source)
-  (#not-match? @_source "^\\."))
+  source: (string (string_fragment) @external.from)
+  (#not-match? @external.from "^\\."))

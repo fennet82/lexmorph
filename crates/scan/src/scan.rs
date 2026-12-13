@@ -7,6 +7,7 @@ pub mod language;
 pub mod walk;
 
 use config::{Config, Kind};
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -66,8 +67,8 @@ pub struct File {
     pub problem: Option<Problem>,
     /// Embedded regions skipped for syntax errors: (offset, language name).
     pub skipped: Vec<(usize, &'static str)>,
-    /// Names bound by a library (non-relative) import, such as `chart` or `np`.
-    pub externals: std::collections::BTreeSet<String>,
+    /// Names bound by a library import, such as `chart` or `np`: name → module.
+    pub externals: std::collections::BTreeMap<String, String>,
     /// Byte offsets of line starts, computed on first use.
     lines: std::sync::OnceLock<Vec<usize>>,
 }
@@ -146,7 +147,7 @@ fn scan_file(
         occurrences: Vec::new(),
         problem: None,
         skipped: Vec::new(),
-        externals: std::collections::BTreeSet::new(),
+        externals: std::collections::BTreeMap::new(),
         lines: std::sync::OnceLock::default(),
     };
     let Some(language) = language::Language::from_path(relative_path) else {
@@ -175,7 +176,7 @@ fn scan_file(
         words,
         best: capture::Best::default(),
         skipped: Vec::new(),
-        externals: std::collections::BTreeSet::new(),
+        externals: std::collections::BTreeMap::new(),
     };
     if let Err(problem) = collector.collect(language, None, 0) {
         scanned.problem = Some(problem);
@@ -224,6 +225,12 @@ pub fn project(root: &Path, config: &Config) -> Project {
             scan_file(parser, root, relative_path, rule, &words)
         })
         .collect();
+    let modules = project_modules(root, &files);
+    let mut scans = scans;
+    for scan in &mut scans {
+        scan.externals
+            .retain(|_, module| !is_project_module(module, &modules));
+    }
     let index = scans
         .iter()
         .enumerate()
@@ -235,6 +242,50 @@ pub fn project(root: &Path, config: &Config) -> Project {
         scans,
         index,
     }
+}
+
+/// Names an import can use to reach the project: folders, file stems, the `package.json` name.
+fn project_modules(root: &Path, files: &[(PathBuf, Option<usize>)]) -> HashSet<String> {
+    let mut modules: HashSet<String> = files
+        .iter()
+        .flat_map(|(relative_path, _)| {
+            let stem = relative_path.file_stem();
+            relative_path
+                .parent()
+                .into_iter()
+                .flat_map(Path::iter)
+                .chain(stem)
+                .filter_map(|name| name.to_str().map(str::to_owned))
+        })
+        .collect();
+    // without a readable package.json, folders and file names still count
+    let package = std::fs::read_to_string(root.join("package.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+    if let Some(name) = package
+        .as_ref()
+        .and_then(|value| value.get("name")?.as_str())
+    {
+        modules.insert(name.to_owned());
+    }
+    modules
+}
+
+/// Whether an import's module (`my-lib/x`, `@/store`, `myapp.models`) names part of the project.
+///
+/// Errs toward the project: a library module that shares a name with a project folder is
+/// treated as the project's, which only costs the `external` warning.
+fn is_project_module(module: &str, modules: &HashSet<String>) -> bool {
+    modules.contains(module)
+        || modules.iter().any(|name| {
+            name.contains('/')
+                && module
+                    .strip_prefix(name.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+        || module
+            .split(['/', '.'])
+            .any(|segment| modules.contains(segment))
 }
 
 #[cfg(test)]

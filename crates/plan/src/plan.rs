@@ -232,7 +232,7 @@ fn plan_occurrence(
         .any(|hit| matches!(hit.kind, HitKind::Rename(_)));
     if occurrence.capture == Capture::Name
         && let Some(receiver) = receiver_root(&scan.source, occurrence.range.start)
-        && scan.externals.contains(receiver)
+        && scan.externals.contains_key(receiver)
     {
         if renames {
             let message = format!(

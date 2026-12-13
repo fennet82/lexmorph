@@ -845,6 +845,7 @@ dependencies = [
  "grammars",
  "ignore",
  "rayon",
+ "serde_json",
  "streaming-iterator",
  "tempfile",
  "tree-sitter",

@@ -194,6 +194,7 @@ pub fn kinds(language: Language) -> BTreeSet<Kind> {
             | Role::InjectContent
             | Role::InjectLanguage
             | Role::External
+            | Role::ExternalFrom
             | Role::Helper => None,
         })
         .collect()
@@ -211,7 +212,11 @@ pub fn injects(language: Language) -> BTreeSet<&'static str> {
         .filter_map(|name| match role(name)? {
             Role::Inject(child) => Some(child.spec().name),
             Role::InjectContent => Some("fenced code"),
-            Role::Record(..) | Role::InjectLanguage | Role::External | Role::Helper => None,
+            Role::Record(..)
+            | Role::InjectLanguage
+            | Role::External
+            | Role::ExternalFrom
+            | Role::Helper => None,
         })
         .collect()
 }

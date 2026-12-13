@@ -23,6 +23,8 @@ pub enum Role {
     InjectLanguage,
     /// `@external`: a name bound by a library import; members reached through it are left.
     External,
+    /// `@external.from`: the module the `@external` name is imported from.
+    ExternalFrom,
     /// `@_helper`: used only by predicates.
     Helper,
 }
@@ -70,6 +72,7 @@ pub fn role(name: &str) -> Option<Role> {
             "include" => (Capture::Include, cut),
             "skip" => (Capture::Skip, cut),
             "external" => return Some(Role::External),
+            "external.from" => return Some(Role::ExternalFrom),
             _ => return None,
         },
     };
@@ -106,8 +109,8 @@ pub struct Collector<'a> {
     pub best: Best,
     /// Embedded regions skipped for syntax errors: (offset, language name).
     pub skipped: Vec<(usize, &'static str)>,
-    /// Names bound by library imports, recorded whether or not they hold a word.
-    pub externals: std::collections::BTreeSet<String>,
+    /// Names bound by non-relative imports, recorded whether or not they hold a word: name → module.
+    pub externals: std::collections::BTreeMap<String, String>,
 }
 
 impl std::fmt::Debug for Collector<'_> {
@@ -221,14 +224,22 @@ impl Collector<'_> {
             for node_capture in matched.captures() {
                 let range = node_capture.node.byte_range();
                 let child = match role_of(node_capture.index) {
-                    None | Some(Role::Helper | Role::InjectLanguage) => continue,
+                    None | Some(Role::Helper | Role::InjectLanguage | Role::ExternalFrom) => {
+                        continue;
+                    }
                     Some(Role::Record(capture, cut)) => {
                         self.record(range, capture, cut, matched.pattern_index);
                         continue;
                     }
                     Some(Role::External) => {
+                        let module = matched
+                            .captures()
+                            .iter()
+                            .find(|other| matches!(role_of(other.index), Some(Role::ExternalFrom)))
+                            .and_then(|other| self.source.get(other.node.byte_range()))
+                            .unwrap_or_default();
                         if let Some(name) = self.source.get(range) {
-                            self.externals.insert(name.to_owned());
+                            self.externals.insert(name.to_owned(), module.to_owned());
                         }
                         continue;
                     }

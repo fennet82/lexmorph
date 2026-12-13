@@ -160,3 +160,55 @@ fn python_member_of_a_library_import_warns() {
     assert_eq!(out(&project, &plan, "a.py"), expected);
     assert_eq!(codes(&plan), vec![(8, 19, "external"), (8, 36, "external")]);
 }
+
+#[test]
+fn rust_use_inside_the_own_crate_is_renamed() {
+    let source = "mod inner {\n    pub fn bla() {}\n}\nuse crate::inner::{bla};\nuse self::inner::bla as again;\nuse external::bla;\nfn main() {\n    bla();\n}\n";
+    let (_dir, project, _, plan) = plan_for(&[("a.rs", source)], r#"["function"]"#, "[]");
+    let expected = source
+        .replace("fn bla", "fn hello")
+        .replace("inner::{bla}", "inner::{hello}")
+        .replace("inner::bla as", "inner::hello as")
+        .replace("    bla();", "    hello();");
+    assert_eq!(out(&project, &plan, "a.rs"), expected);
+    assert_eq!(codes(&plan), vec![(6, 15, "import")]);
+}
+
+#[test]
+fn imports_that_resolve_into_the_project_are_not_external() {
+    let files = [
+        ("package.json", "{\"name\": \"my-lib\"}\n"),
+        (
+            "src/index.ts",
+            "export const api = { blaCount: 1 };\nexport default api;\n",
+        ),
+        ("src/store.ts", "export const store = { blaCount: 0 };\n"),
+        (
+            "test/a.ts",
+            "import api from 'my-lib';\nimport { store } from '@/store';\nimport { chart } from 'chart-lib';\napi.blaCount = 2;\nstore.blaCount = 3;\nchart.blaCount = 4;\n",
+        ),
+    ];
+    let (_dir, project, _, plan) = plan_for(&files, r#"["field"]"#, "[]");
+    let expected = files[3]
+        .1
+        .replace("blaCount = 2", "helloCount = 2")
+        .replace("blaCount = 3", "helloCount = 3");
+    assert_eq!(out(&project, &plan, "test/a.ts"), expected);
+    assert_eq!(codes(&plan), vec![(6, 7, "external")]);
+}
+
+#[test]
+fn python_import_of_the_own_package_is_not_external() {
+    let files = [
+        ("myapp/__init__.py", ""),
+        ("myapp/models.py", "class User:\n    bla_size = 1\n"),
+        (
+            "main.py",
+            "import numpy as np\nimport myapp.models as models\nfrom myapp import models as again\n\nprint(models.User.bla_size, again.User.bla_size, np.bla_size)\n",
+        ),
+    ];
+    let (_dir, project, _, plan) = plan_for(&files, r#"["variable", "field"]"#, "[]");
+    let expected = files[2].1.replace("User.bla_size", "User.hello_size");
+    assert_eq!(out(&project, &plan, "main.py"), expected);
+    assert_eq!(codes(&plan), vec![(5, 53, "external")]);
+}
