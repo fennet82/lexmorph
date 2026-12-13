@@ -32,88 +32,23 @@ macro_rules! lang {
     };
 }
 
+#[rustfmt::skip]
 pub static LANGS: &[LangSpec] = &[
-    lang!(
-        "typescript",
-        ["ts", "mts", "cts"],
-        [],
-        [],
-        None,
-        tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
-        "ts.scm"
-    ),
-    lang!(
-        "tsx",
-        ["tsx"],
-        [],
-        [],
-        None,
-        tree_sitter_typescript::LANGUAGE_TSX,
-        "ts.scm"
-    ),
-    lang!(
-        "javascript",
-        ["js", "jsx", "mjs", "cjs"],
-        [],
-        [],
-        None,
-        tree_sitter_javascript::LANGUAGE,
-        "js.scm"
-    ),
-    lang!(
-        "go",
-        ["go"],
-        [],
-        [],
-        None,
-        tree_sitter_go::LANGUAGE,
-        "go.scm"
-    ),
-    lang!(
-        "rust",
-        ["rs"],
-        [],
-        [],
-        None,
-        tree_sitter_rust::LANGUAGE,
-        "rust.scm"
-    ),
-    lang!(
-        "java",
-        ["java"],
-        [],
-        [],
-        None,
-        tree_sitter_java::LANGUAGE,
-        "java.scm"
-    ),
-    lang!(
-        "csharp",
-        ["cs"],
-        [],
-        [],
-        None,
-        tree_sitter_c_sharp::LANGUAGE,
-        "csharp.scm"
-    ),
-    lang!(
-        "python",
-        ["py"],
-        [],
-        [],
-        None,
-        tree_sitter_python::LANGUAGE,
-        "python.scm"
-    ),
-    lang!(
-        "yaml",
-        ["yml", "yaml"],
-        [],
-        [],
-        None,
-        tree_sitter_yaml::LANGUAGE,
-        "yaml.scm"
-    ),
+    lang!("typescript", ["ts", "mts", "cts"], [], [], None, tree_sitter_typescript::LANGUAGE_TYPESCRIPT, "ts.scm"),
+    lang!("tsx", ["tsx"], [], [], None, tree_sitter_typescript::LANGUAGE_TSX, "ts.scm"),
+    lang!("javascript", ["js", "jsx", "mjs", "cjs"], [], [], None, tree_sitter_javascript::LANGUAGE, "js.scm"),
+    lang!("go", ["go"], [], [], None, tree_sitter_go::LANGUAGE, "go.scm"),
+    lang!("rust", ["rs"], [], [], None, tree_sitter_rust::LANGUAGE, "rust.scm"),
+    lang!("java", ["java"], [], [], None, tree_sitter_java::LANGUAGE, "java.scm"),
+    lang!("csharp", ["cs"], [], [], None, tree_sitter_c_sharp::LANGUAGE, "csharp.scm"),
+    lang!("python", ["py"], [], [], None, tree_sitter_python::LANGUAGE, "python.scm"),
+    lang!("yaml", ["yml", "yaml"], [], [], None, tree_sitter_yaml::LANGUAGE, "yaml.scm"),
+    lang!("json", ["json", "jsonc"], [], [], None, tree_sitter_json::LANGUAGE, "json.scm"),
+    lang!("toml", ["toml"], [], [], None, tree_sitter_toml_ng::LANGUAGE, "toml.scm"),
+    lang!("ini", ["ini", "cfg"], [], [], None, tree_sitter_ini::LANGUAGE, "ini.scm"),
+    lang!("xml", ["xml", "csproj", "props", "targets", "svg", "xaml"], [], [], None, tree_sitter_xml::LANGUAGE_XML, "xml.scm"),
+    lang!("dotenv", [], [".env"], [".env."], None, tree_sitter_bash::LANGUAGE, "dotenv.scm"),
+    lang!("markdown", ["md", "markdown"], [], [], None, tree_sitter_md::LANGUAGE, "markdown.scm"),
 ];
 
 static QUERIES: LazyLock<Vec<OnceLock<Query>>> =
@@ -181,5 +116,7 @@ mod tests {
         let name = |p: &str| Lang::from_path(Path::new(p)).map(|l| l.spec().name);
         assert_eq!(name("a/b.tsx"), Some("tsx"));
         assert_eq!(name("x.unknown"), None);
+        assert_eq!(name(".env"), Some("dotenv"));
+        assert_eq!(name("app/.env.production"), Some("dotenv"));
     }
 }

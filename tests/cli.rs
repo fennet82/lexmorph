@@ -230,3 +230,8 @@ fn languages_lists_json() {
             .any(|k| k == "function")
     );
 }
+
+#[test]
+fn data_fixture() {
+    fixture_round_trip("data", &[]);
+}

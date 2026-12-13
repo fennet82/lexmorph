@@ -1,0 +1,9 @@
+[[words]]
+from = "bla"
+to = "hello"
+
+[files."**/*.{json,jsonc,toml,ini,xml,md}"]
+kinds = ["field", "string", "comment", "text", "file"]
+
+[files."**/.env*"]
+kinds = ["field", "string", "comment", "text", "file"]
