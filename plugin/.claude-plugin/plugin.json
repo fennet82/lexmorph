@@ -1,6 +1,6 @@
 {
   "name": "lexmorph",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Analyze a repository and generate a lexmorph.toml for renaming a word across the codebase",
   "repository": "https://github.com/fennet82/lexmorph"
 }
