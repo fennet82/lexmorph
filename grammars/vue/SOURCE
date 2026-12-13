@@ -1,5 +1,5 @@
-crate: tree-sitter-vue 0.0.3
-repository: https://github.com/xiaoxin-sky/tree-sitter-vue
+repository: https://github.com/tree-sitter-grammars/tree-sitter-vue
+commit: ce8011a414fdf8091f4e4071752efc376f4afb08
 license: MIT
-files: src/parser.c, src/scanner.cc, src/tree_sitter_html/*, src/tree_sitter/parser.h (unmodified)
-reason: the published crate targets an older tree-sitter; we compile the generated parser (ABI 14) ourselves
+files: src/parser.c, src/scanner.c, src/tag.h, src/tree_sitter/*.h (unmodified)
+reason: the published crate targets an older tree-sitter; this C-scanner version builds everywhere (static musl included)
