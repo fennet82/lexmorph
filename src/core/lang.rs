@@ -1,3 +1,5 @@
+//! The supported languages: file matching, grammar and highlight query for each.
+
 use crate::config::Kind;
 use lexmorph_grammars::{ASTRO, DOCKERFILE, LESS, SCSS, VUE};
 use std::collections::BTreeSet;

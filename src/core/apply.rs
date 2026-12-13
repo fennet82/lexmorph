@@ -1,3 +1,5 @@
+//! Writes a plan to disk (edits, then file and folder renames) and runs the `verify` commands.
+
 use crate::config::Config;
 use crate::core::plan::{Plan, apply_edits};
 use crate::core::scan::Project;
@@ -18,7 +20,17 @@ pub fn write(p: &Project, plan: &Plan) -> std::io::Result<()> {
     }
     // deepest first; a dir that still holds files (out of scope or ignored) stays
     for old in plan.folders.keys().rev() {
-        let _ = fs::remove_dir(p.root.join(old));
+        match fs::remove_dir(p.root.join(old)) {
+            Err(e)
+                if !matches!(
+                    e.kind(),
+                    std::io::ErrorKind::DirectoryNotEmpty | std::io::ErrorKind::NotFound
+                ) =>
+            {
+                return Err(e);
+            }
+            Ok(()) | Err(_) => {}
+        }
     }
     Ok(())
 }

@@ -2,6 +2,8 @@
 //! this folder (each subfolder's `SOURCE` names its upstream). This crate holds lexmorph's only
 //! `unsafe`: the FFI declarations every tree-sitter grammar crate has.
 
+#![expect(unsafe_code, reason = "FFI declarations of the C grammars")]
+
 use tree_sitter_language::LanguageFn;
 
 unsafe extern "C" {

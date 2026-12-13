@@ -1,4 +1,5 @@
 //! Helpers shared by the integration test files.
+// each test binary uses a different subset of these helpers, so `expect` would misfire
 #![allow(dead_code)]
 use assert_cmd::cargo_bin_cmd;
 use std::collections::BTreeMap;

@@ -1,3 +1,5 @@
+//! Case-preserving word matching inside identifiers (`blaName`, `BLA_NAME`, `bla-name`).
+
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 

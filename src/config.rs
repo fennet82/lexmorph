@@ -1,4 +1,7 @@
+//! The `lexmorph.toml` model: words, kinds, per-glob rules and excludes, parsed and validated once.
+
 use crate::core::words::{Mode, Pair};
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -59,8 +62,6 @@ impl Kind {
 
 #[derive(Clone, Debug)]
 pub struct Rule {
-    #[allow(dead_code)] // read by tests; the glob text as written in the config
-    pub glob: String,
     pub kinds: BTreeSet<Kind>,
     pub mode: Mode,
     pub verify: Option<String>,
@@ -126,15 +127,24 @@ struct Raw {
 }
 
 impl Config {
+    /// Reads and parses the config at `path`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file cannot be read or is not a valid config (see [`Config::parse`]).
     pub fn load(path: &Path) -> anyhow::Result<Config> {
-        let src = std::fs::read_to_string(path)
-            .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
-        let mut c =
-            Config::parse(&src).map_err(|e| anyhow::anyhow!("{}: {e:#}", path.display()))?;
+        let src = std::fs::read_to_string(path).with_context(|| path.display().to_string())?;
+        let mut c = Config::parse(&src).with_context(|| path.display().to_string())?;
         c.path = Some(path.to_path_buf());
         Ok(c)
     }
 
+    /// Parses a config from TOML text.
+    ///
+    /// # Errors
+    ///
+    /// Fails on invalid TOML, unknown kinds, an empty or malformed `words` list, a word on both
+    /// sides, or an invalid glob.
     pub fn parse(src: &str) -> anyhow::Result<Config> {
         let raw: Raw = toml::from_str(src)?;
         anyhow::ensure!(
@@ -161,12 +171,9 @@ impl Config {
         let mut rules = Vec::new();
         let mut matchers = Vec::new();
         for (glob, v) in raw.files {
-            let r: RawRule = v
-                .try_into()
-                .map_err(|e| anyhow::anyhow!("files.{glob:?}: {e}"))?;
+            let r: RawRule = v.try_into().with_context(|| format!("files.{glob:?}"))?;
             matchers.push(globset::Glob::new(&glob)?.compile_matcher());
             rules.push(Rule {
-                glob,
                 kinds: r.kinds,
                 mode: r.mode,
                 verify: r.verify,
@@ -178,7 +185,7 @@ impl Config {
             .copied()
             .chain(raw.exclude.iter().map(String::as_str))
         {
-            ex.add(globset::Glob::new(g).map_err(|e| anyhow::anyhow!("exclude {g:?}: {e}"))?);
+            ex.add(globset::Glob::new(g).with_context(|| format!("exclude {g:?}"))?);
         }
         let exclude = ex.build()?;
         Ok(Config {
@@ -226,10 +233,6 @@ kinds = ["comment"]
     #[test]
     fn parses_in_order_first_match_wins() {
         let c = Config::parse(EX).unwrap();
-        assert_eq!(
-            c.rules.iter().map(|r| r.glob.as_str()).collect::<Vec<_>>(),
-            ["**/*.{ts,js}", "helm/**/*.yml", "**/*"]
-        );
         assert_eq!(c.rule_for(Path::new("src/a.ts")), Some(0));
         assert_eq!(c.rule_for(Path::new("helm/x.yml")), Some(1));
         assert_eq!(c.rule_for(Path::new("README.md")), Some(2));

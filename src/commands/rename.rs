@@ -1,6 +1,8 @@
+//! `lexmorph run` and `lexmorph lint`: plan the rename, report it, and optionally write and verify it.
+
 use crate::cli::{Common, Format};
 use crate::config::Config;
-use crate::core::plan::Severity;
+use crate::core::finding::Severity;
 use crate::core::{apply, collisions, plan, scan};
 use crate::error::{Error, Status};
 use crate::io::{Output, report};
@@ -48,8 +50,7 @@ pub fn run(common: &Common, mode: Mode, write: bool, io: &mut Output) -> Result<
         Format::Json => writeln!(io.out, "{}", report::json(&plan, &findings, &verify)?)?,
         Format::Pretty => {
             let preview = mode == Mode::Run && !write;
-            let text = report::pretty(&project, &plan, &findings, preview, io.color);
-            io.out.write_all(text.as_bytes())?;
+            report::pretty(io.out, &project, &plan, &findings, preview, io.color)?;
             for (cmd, ok) in &verify {
                 let label = if *ok { "verify ok:" } else { "verify failed:" };
                 writeln!(io.out, "{label} {cmd}")?;

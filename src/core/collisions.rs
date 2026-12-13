@@ -1,5 +1,8 @@
+//! Refuses renames whose new name already exists, and the `lint` findings.
+
 use crate::config::Config;
-use crate::core::plan::{Code, Edit, Finding, Plan, Severity, build};
+use crate::core::finding::{Code, Finding, Severity};
+use crate::core::plan::{Edit, Plan, build};
 use crate::core::scan::{Cap, Project};
 use crate::core::words::token;
 use std::ops::Range;

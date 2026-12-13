@@ -1,5 +1,7 @@
+//! File and folder renames, and rewriting relative imports that point at them.
+
 use crate::config::{Config, Kind};
-use crate::core::plan::{Code, Finding, Severity};
+use crate::core::finding::{Code, Finding, Severity};
 use crate::core::scan::Project;
 use crate::core::words::{HitKind, Mode, find};
 use std::collections::BTreeMap;

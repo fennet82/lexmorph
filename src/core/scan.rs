@@ -1,3 +1,5 @@
+//! Parses every file and records the occurrences of dictionary words with what each one is.
+
 use crate::config::{Config, Kind};
 use crate::core::capture;
 use std::ops::Range;

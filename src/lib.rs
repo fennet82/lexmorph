@@ -13,6 +13,11 @@ use commands::rename::Mode;
 use error::{Error, Status};
 
 /// Runs one command, writing through `io`.
+///
+/// # Errors
+///
+/// [`Error::Config`] for an unreadable or invalid config (exit code 2); [`Error::Io`] or
+/// [`Error::Json`] when output or the files being renamed cannot be written (exit code 1).
 pub fn run(cli: Cli, io: &mut io::Output) -> Result<Status, Error> {
     match cli.cmd {
         Cmd::Run { common, write } => commands::rename::run(&common, Mode::Run, write, io),

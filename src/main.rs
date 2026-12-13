@@ -1,3 +1,5 @@
+//! The binary: parses the command line, wires stdout/stderr and maps the outcome to an exit code.
+
 use clap::Parser;
 use std::io::IsTerminal;
 use std::process::ExitCode;
@@ -14,6 +16,7 @@ fn main() -> ExitCode {
     match lexmorph::run(cli, &mut io) {
         Ok(status) => status.into(),
         Err(e) => {
+            // stderr itself failed: there is nowhere left to report it
             let _ = writeln!(io.err, "lexmorph: {e}");
             e.exit_code()
         }

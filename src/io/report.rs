@@ -1,10 +1,24 @@
-use crate::core::plan::{Finding, Plan, Severity, apply_edits};
+//! Renders plans and findings: the eslint-style report, the diff and JSON.
+
+use crate::core::finding::{Finding, Severity};
+use crate::core::plan::{Plan, apply_edits};
 use crate::core::scan::Project;
 use owo_colors::OwoColorize;
-use std::fmt::Write;
+use std::io::Write;
 
-pub fn pretty(p: &Project, plan: &Plan, findings: &[Finding], diff: bool, color: bool) -> String {
-    let mut out = String::new();
+/// Writes the eslint-style report (and the diff, when `diff`) to `out`.
+///
+/// # Errors
+///
+/// Fails only when `out` cannot be written to.
+pub fn pretty(
+    out: &mut dyn Write,
+    p: &Project,
+    plan: &Plan,
+    findings: &[Finding],
+    diff: bool,
+    color: bool,
+) -> std::io::Result<()> {
     if diff {
         for (path, edits) in &plan.edits {
             let Some(src) = p.scan(path).map(|s| &s.src) else {
@@ -26,11 +40,11 @@ pub fn pretty(p: &Project, plan: &Plan, findings: &[Finding], diff: bool, color:
                     Some('-') if color && !line.starts_with("---") => line.red().to_string(),
                     _ => line.to_string(),
                 };
-                let _ = writeln!(out, "{painted}");
+                writeln!(out, "{painted}")?;
             }
         }
         if !plan.edits.is_empty() {
-            out.push('\n');
+            writeln!(out)?;
         }
     }
 
@@ -50,9 +64,9 @@ pub fn pretty(p: &Project, plan: &Plan, findings: &[Finding], diff: bool, color:
     for f in &sorted {
         if last != Some(&f.path) {
             if last.is_some() {
-                out.push('\n');
+                writeln!(out)?;
             }
-            let _ = writeln!(
+            writeln!(
                 out,
                 "{}",
                 if color {
@@ -60,7 +74,7 @@ pub fn pretty(p: &Project, plan: &Plan, findings: &[Finding], diff: bool, color:
                 } else {
                     f.path.display().to_string()
                 }
-            );
+            )?;
             last = Some(&f.path);
         }
         let sev = match (f.severity, color) {
@@ -75,14 +89,14 @@ pub fn pretty(p: &Project, plan: &Plan, findings: &[Finding], diff: bool, color:
         } else {
             f.code.to_string()
         };
-        let _ = writeln!(out, "  {pos:<pos_w$}  {sev}  {:<msg_w$}  {code}", f.message);
+        writeln!(out, "  {pos:<pos_w$}  {sev}  {:<msg_w$}  {code}", f.message)?;
     }
 
     let renames: Vec<_> = plan.folders.iter().chain(&plan.files).collect();
     if !renames.is_empty() {
-        let _ = writeln!(out, "\nrenames:");
+        writeln!(out, "\nrenames:")?;
         for (old, new) in renames {
-            let _ = writeln!(out, "  {} → {}", old.display(), new.display());
+            writeln!(out, "  {} → {}", old.display(), new.display())?;
         }
     }
 
@@ -105,8 +119,7 @@ pub fn pretty(p: &Project, plan: &Plan, findings: &[Finding], diff: bool, color:
         (true, false, true) => summary.green().bold().to_string(),
         _ => summary,
     };
-    let _ = writeln!(out, "\n{summary}");
-    out
+    writeln!(out, "\n{summary}")
 }
 
 pub fn json(
@@ -141,8 +154,12 @@ pub fn json(
     serde_json::to_string(&out)
 }
 
-/// Supported languages, for people (`pretty`) and for tooling (`json`).
-pub fn languages(json: bool) -> serde_json::Result<String> {
+/// Writes the supported languages to `out`, for people or (`json`) for tooling.
+///
+/// # Errors
+///
+/// Fails when `out` cannot be written to.
+pub fn languages(out: &mut dyn Write, json: bool) -> Result<(), crate::error::Error> {
     use crate::core::lang::{Lang, injects, kinds};
     let rows: Vec<_> = Lang::all()
         .map(|l| {
@@ -164,9 +181,10 @@ pub fn languages(json: bool) -> serde_json::Result<String> {
                 serde_json::json!({ "name": s.name, "extensions": s.exts, "files": files, "kinds": kinds, "contract": s.contract, "injects": injects })
             })
             .collect();
-        return serde_json::to_string_pretty(&v).map(|s| s + "\n");
+        serde_json::to_writer_pretty(&mut *out, &v)?;
+        writeln!(out)?;
+        return Ok(());
     }
-    let mut out = String::new();
     for (s, files, kinds, injects) in rows {
         let exts: Vec<String> = s
             .exts
@@ -186,13 +204,13 @@ pub fn languages(json: bool) -> serde_json::Result<String> {
                 injects.into_iter().collect::<Vec<_>>().join(", ")
             )
         };
-        let _ = writeln!(
+        writeln!(
             out,
             "{:<12} {:<40} {}{contract}{injects}",
             s.name,
             exts.join(" "),
             kinds.join(" ")
-        );
+        )?;
     }
-    Ok(out)
+    Ok(())
 }

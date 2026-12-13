@@ -1,9 +1,10 @@
+//! `lexmorph languages`: lists the supported languages.
+
 use crate::cli::Format;
 use crate::error::{Error, Status};
 use crate::io::{Output, report};
 
 pub fn run(format: Format, io: &mut Output) -> Result<Status, Error> {
-    io.out
-        .write_all(report::languages(format == Format::Json)?.as_bytes())?;
+    report::languages(io.out, format == Format::Json)?;
     Ok(Status::Clean)
 }

@@ -1,6 +1,6 @@
 //! What to do with one occurrence that contains a dictionary word.
 use crate::config::{Config, Kind, Rule};
-use crate::core::plan::Code;
+use crate::core::finding::Code;
 use crate::core::scan::Cap;
 use std::collections::{BTreeSet, HashMap};
 

@@ -1,5 +1,4 @@
 //! Helpers shared by the planning tests.
-#![allow(dead_code)]
 use crate::config::Config;
 use crate::core::plan::{Plan, apply_edits, build};
 use crate::core::scan::Project;

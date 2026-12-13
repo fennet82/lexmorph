@@ -1,3 +1,5 @@
+//! Lists the project files to scan, honoring `.gitignore` and the configured excludes.
+
 use crate::config::Config;
 use std::path::{Path, PathBuf};
 

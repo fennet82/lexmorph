@@ -7,6 +7,9 @@ publish = false
 description = "Tree-sitter grammars lexmorph vendors because no up-to-date crate exists"
 license = "MIT"
 
+[lints]
+workspace = true
+
 [dependencies]
 tree-sitter-language = "0.1"
 
