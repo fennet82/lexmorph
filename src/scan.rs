@@ -24,6 +24,8 @@ pub struct FileScan {
     pub src: String,
     pub occs: Vec<Occ>,
     pub problem: Option<&'static str>,
+    /// Embedded regions skipped for syntax errors: (offset, language name)
+    pub skipped: Vec<(usize, &'static str)>,
     lines: std::sync::OnceLock<Vec<usize>>,
 }
 
@@ -113,6 +115,125 @@ fn walk(root: &Path, cfg: &Config) -> Vec<(PathBuf, Option<usize>)> {
     out
 }
 
+/// range -> (cap, pattern index)
+type Best = std::collections::HashMap<Range<usize>, (Cap, usize)>;
+
+fn insert(best: &mut Best, r: Range<usize>, cap: Cap, pattern: usize) {
+    let better = match best.get(&r) {
+        None => true,
+        Some(&(old, idx)) => {
+            priority(cap) > priority(old) || (priority(cap) == priority(old) && pattern < idx)
+        }
+    };
+    if better {
+        best.insert(r, (cap, pattern));
+    }
+}
+
+/// Runs `lang`'s query over `src` (only `region` of it for embedded code), then the regions it injects.
+/// Err when `lang`'s own parse has syntax errors.
+#[allow(clippy::too_many_arguments)]
+fn collect(
+    parser: &mut tree_sitter::Parser,
+    lang: crate::lang::Lang,
+    src: &str,
+    region: Option<tree_sitter::Range>,
+    words: &[String],
+    best: &mut Best,
+    skipped: &mut Vec<(usize, &'static str)>,
+    depth: usize,
+) -> Result<(), ()> {
+    use streaming_iterator::StreamingIterator;
+    parser
+        .set_language(&lang.language())
+        .expect("grammar version");
+    parser
+        .set_included_ranges(region.as_slice())
+        .expect("ranges are ordered");
+    let tree = parser
+        .parse(src, None)
+        .filter(|t| !t.root_node().has_error())
+        .ok_or(())?;
+    let has = |t: &str| {
+        let t = t.as_bytes();
+        words.iter().any(|w| {
+            t.windows(w.len())
+                .any(|x| x.eq_ignore_ascii_case(w.as_bytes()))
+        })
+    };
+    let q = lang.query();
+    let names = q.capture_names();
+    // child content range -> (pattern index, region, language); lowest pattern wins
+    let mut inject: std::collections::HashMap<
+        Range<usize>,
+        (usize, tree_sitter::Range, crate::lang::Lang),
+    > = Default::default();
+    let mut cursor = tree_sitter::QueryCursor::new();
+    let mut it = cursor.matches(q, tree.root_node(), src.as_bytes());
+    while let Some(m) = it.next() {
+        for c in m.captures() {
+            let name = names[c.index as usize];
+            let mut r = c.node.byte_range();
+            if let Some(child) = name.strip_prefix("inject.") {
+                let child = match child {
+                    "lang" => continue,
+                    "content" => m
+                        .captures()
+                        .iter()
+                        .find(|c| names[c.index as usize] == "inject.lang")
+                        .and_then(|c| crate::lang::Lang::by_token(&src[c.node.byte_range()])),
+                    n => Some(crate::lang::Lang::by_name(n)),
+                };
+                if let Some(l) = child.filter(|_| depth < 3 && has(&src[r.clone()])) {
+                    let e = inject
+                        .entry(r)
+                        .or_insert((m.pattern_index, c.node.range(), l));
+                    if m.pattern_index < e.0 {
+                        *e = (m.pattern_index, c.node.range(), l);
+                    }
+                }
+                continue;
+            }
+            if name.starts_with('_') {
+                continue; // predicate helper, e.g. @_m in (#eq? @_m "require")
+            }
+            if name == "classes" {
+                // `class="a b"`: each token is a name, looked up like an identifier
+                let text = &src[r.clone()];
+                for tok in text.split_ascii_whitespace().filter(|t| has(t)) {
+                    let start = r.start + (tok.as_ptr() as usize - text.as_ptr() as usize);
+                    insert(best, start..start + tok.len(), Cap::Name, m.pattern_index);
+                }
+                continue;
+            }
+            if name == "name.value" {
+                // `--from=stage`: only the part after `=` is the name
+                r.start += src[r.clone()].find('=').map_or(0, |i| i + 1);
+            }
+            if has(&src[r.clone()]) {
+                insert(best, r, cap_of(name), m.pattern_index);
+            }
+        }
+    }
+    for (_, region, l) in inject.into_values() {
+        if collect(
+            parser,
+            l,
+            src,
+            Some(region),
+            words,
+            best,
+            skipped,
+            depth + 1,
+        )
+        .is_err()
+        {
+            skipped.push((region.start_byte, l.spec().name));
+        }
+    }
+    Ok(())
+}
+
 fn scan_file(
     parser: &mut tree_sitter::Parser,
     root: &Path,
@@ -126,6 +247,7 @@ fn scan_file(
         src: String::new(),
         occs: Vec::new(),
         problem: None,
+        skipped: Vec::new(),
         lines: Default::default(),
     };
     let Some(lang) = crate::lang::Lang::from_path(rel) else {
@@ -148,55 +270,21 @@ fn scan_file(
     if !has_word(&fs.src) {
         return fs;
     }
-    parser
-        .set_language(&lang.language())
-        .expect("grammar version");
-    let Some(tree) = parser.parse(&fs.src, None) else {
+    let mut best = Best::default();
+    if collect(
+        parser,
+        lang,
+        &fs.src,
+        None,
+        words,
+        &mut best,
+        &mut fs.skipped,
+        0,
+    )
+    .is_err()
+    {
         fs.problem = Some("parse-error");
         return fs;
-    };
-    if tree.root_node().has_error() {
-        fs.problem = Some("parse-error");
-        return fs;
-    }
-    let q = lang.query();
-    let names = q.capture_names();
-    // (range) -> (cap, pattern index)
-    let mut best: std::collections::HashMap<Range<usize>, (Cap, usize)> = Default::default();
-    let mut cursor = tree_sitter::QueryCursor::new();
-    let mut it = cursor.matches(q, tree.root_node(), fs.src.as_bytes());
-    use streaming_iterator::StreamingIterator;
-    while let Some(m) = it.next() {
-        for c in m.captures() {
-            let mut r = c.node.byte_range();
-            let name = names[c.index as usize];
-            if name == "name.value" {
-                // `--from=stage`: only the part after `=` is the name
-                let eq = fs.src[r.clone()].find('=').map_or(0, |i| i + 1);
-                r.start += eq;
-            }
-            let t = fs.src[r.clone()].as_bytes();
-            if !words.iter().any(|w| {
-                t.windows(w.len())
-                    .any(|x| x.eq_ignore_ascii_case(w.as_bytes()))
-            }) {
-                continue;
-            }
-            if name.starts_with('_') {
-                continue; // predicate helper, e.g. @_m in (#eq? @_m "require")
-            }
-            let cap = cap_of(name);
-            let better = match best.get(&r) {
-                None => true,
-                Some(&(old, idx)) => {
-                    priority(cap) > priority(old)
-                        || (priority(cap) == priority(old) && m.pattern_index < idx)
-                }
-            };
-            if better {
-                best.insert(r, (cap, m.pattern_index));
-            }
-        }
     }
     let mut occs: Vec<Occ> = best
         .into_iter()
@@ -285,6 +373,14 @@ mod tests {
             ]
         );
     }
+    #[test]
+    fn embedded_parse_error_skips_region() {
+        let s = scan_one("a.md", b"bla notes\n\n```ts\nconst = bla;\n```\n");
+        assert_eq!(s.problem, None);
+        assert_eq!(s.skipped.len(), 1);
+        assert_eq!(s.occs.len(), 1, "{:?}", s.occs);
+    }
+
     #[test]
     fn ts_label() {
         let s = scan_one("a.ts", b"bla: for (;;) { break bla; }\n");

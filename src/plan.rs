@@ -88,6 +88,10 @@ pub fn build(p: &Project, cfg: &Config) -> Plan {
             let msg = if problem == "not-utf8" { "file is not UTF-8; skipped" } else { "file has syntax errors; skipped" };
             warn(&mut plan, &s.rel, (0, 0), problem, msg.into());
         }
+        for &(at, lang) in &s.skipped {
+            let msg = format!("embedded {lang} has syntax errors; skipped");
+            warn(&mut plan, &s.rel, s.line_col(at), "parse-error", msg);
+        }
         let rule = &cfg.rules[s.rule];
         for o in &s.occs {
             let t = &s.src[o.range.clone()];

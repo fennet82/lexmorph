@@ -91,6 +91,19 @@ static QUERIES: LazyLock<Vec<OnceLock<Query>>> =
 pub struct Lang(pub usize);
 
 impl Lang {
+    /// By language name (`typescript`). Panics on a name no `LANGS` entry has: queries name them.
+    pub fn by_name(name: &str) -> Lang {
+        let i = LANGS.iter().position(|l| l.name == name);
+        Lang(i.unwrap_or_else(|| panic!("query injects unknown language {name:?}")))
+    }
+
+    /// By a fence info string or `lang` attribute: a language name or extension (`ts`, `python`).
+    pub fn by_token(token: &str) -> Option<Lang> {
+        let t = token.trim().to_ascii_lowercase();
+        let hit = |l: &LangSpec| l.name == t || l.exts.contains(&t.as_str());
+        LANGS.iter().position(hit).map(Lang)
+    }
+
     /// Exact file name first, then file-name prefix, then extension.
     pub fn from_path(p: &Path) -> Option<Lang> {
         let name = p.file_name()?.to_str()?;

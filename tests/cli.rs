@@ -278,3 +278,8 @@ fn contract_file_rename_warns() {
     }
     assert!(out.contains("schema/bla.proto\n  0:0"), "{out}");
 }
+
+#[test]
+fn fences_fixture() {
+    fixture_round_trip("fences", &[]);
+}
