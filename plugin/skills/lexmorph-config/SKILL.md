@@ -47,7 +47,7 @@ Lockfiles, `*.min.js`, `*.min.css`, `*.map`, `node_modules/` and `vendor/` are a
 | `tsconfig.json` | `npx tsc --noEmit` |
 | `go.mod` | `go build ./...` |
 | `Cargo.toml` | `cargo check` |
-| `pom.xml` / `build.gradle*` | `mvn -q compile` / `./gradlew compileJava` |
+| `pom.xml` / `build.gradle*` | `mvn -q compile` / `./gradlew compileJava` (Kotlin: `./gradlew compileKotlin`) |
 | `*.csproj` / `*.sln` | `dotnet build` |
 | `pyproject.toml` | `python -m compileall -q .` |
 
@@ -56,14 +56,17 @@ Run `verify` from the repo root; only set it when the command works today (try i
 ## 6. Write rules per language group
 
 Rules are **first match wins**: put specific globs (`"helm/**/*.yaml"`) before general ones.
+Give every file that shares names the kinds those names have: a name renamed in one rule but left
+in another is reported as `not-enabled` and usually breaks code.
 Default kinds per group:
 
 | Group | Languages | kinds |
 |---|---|---|
-| Code | ts, tsx, js, go, rust, java, csharp, python, c, cpp, kotlin, swift, php, ruby, bash, scala, dart, lua, elixir, dockerfile | `function type variable parameter field label comment file folder` |
+| Code | ts, tsx, js, go, rust, java, csharp, python, c, cpp, kotlin, swift, php, ruby, bash, scala, dart, lua, elixir, dockerfile | `function type variable parameter field label comment file folder`, plus `selector` for tsx/jsx (`className`) |
 | Style | css, scss, less | `selector variable function file` |
-| Markup | html, vue, svelte, astro | `selector text file` (embedded `<script>`/`<style>` use the same rule) |
-| Data | json, yaml, toml, ini, xml, dotenv | `field` |
+| Markup | html, vue, svelte, astro | the Code kinds plus `selector text`: embedded `<script>`/`<style>` and template expressions use this same rule, so it must rename code too |
+| Data | json, yaml, toml, ini, xml | `field` (dependency names in `package.json`/`Cargo.toml` are never touched) |
+| Env | dotenv | none by default: variable names are read by deployments and other services; enable `field` only if the user owns every reader |
 | Docs | markdown | `text` (fenced code uses the same rule) |
 | Contract | sql, graphql, protobuf, hcl | commented out, with a note: renaming changes a database / API / wire / infrastructure contract |
 
@@ -82,7 +85,7 @@ Template (fill in from the analysis; drop sections with no files):
 # Names containing the word that must stay as they are (exact tokens).
 keep = []
 
-# Never read, renamed or counted (globs, relative to this file).
+# Never read, renamed or counted (globs, relative to the project root).
 exclude = ["**/migrations/**", "**/generated/**"]
 
 [[words]]
@@ -91,14 +94,14 @@ to = "hello"
 
 # Code. `string` is off: turning it on renames string contents too.
 [files."**/*.{ts,tsx,js,jsx}"]
-kinds = ["function", "type", "variable", "parameter", "field", "label", "comment", "file", "folder"]
+kinds = ["function", "type", "variable", "parameter", "field", "label", "comment", "selector", "file", "folder"]
 # verify = "npx tsc --noEmit"
 
 [files."**/*.{css,scss,less}"]
 kinds = ["selector", "variable", "function", "file"]
 
 [files."**/*.{html,vue,svelte,astro}"]
-kinds = ["selector", "text", "file"]
+kinds = ["function", "type", "variable", "parameter", "field", "comment", "selector", "text", "file"]
 
 [files."**/*.{json,yaml,yml,toml}"]
 kinds = ["field"]
@@ -123,14 +126,16 @@ Run `lexmorph run --format json`. It prints one JSON object: `findings` (each wi
 
 - Group `error` findings with code `collision` by the name in the message. For each group ask:
   add the name to `keep`, or rename it by hand first.
-- `config` errors (exit code 2) mean the config is wrong: fix and rerun.
+- Exit code 2 means the config is invalid: stdout is empty and the reason is on stderr. Fix the
+  config and rerun.
 - Update `keep`, rerun, and repeat until there are no errors (exit code 0).
 
 ## 9. Report
 
 - What will change: edit counts per kind (from `edits[*][*].kind`), file and folder renames.
-- Warnings worth reading, grouped by code: `external` (names from libraries, not renamed),
-  `import` (module imports, not renamed), `ambiguous`, `possible`, `contract`, `parse-error`.
+- Warnings worth reading, grouped by code: `not-enabled` (a renamed name left behind here: fix the
+  kinds), `external` (names from libraries, not renamed), `import` (module imports, not renamed),
+  `ambiguous`, `possible`, `mixed-case`, `contract`, `folder-scope`, `parse-error`, `not-utf8`.
 - The exact command to apply it: `lexmorph run --write` (and `lexmorph run` to preview the diff).
 - For CI: `lexmorph lint` fails when new code reintroduces the old word.
 
