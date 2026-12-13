@@ -51,6 +51,11 @@ enum Cmd {
         #[arg(long)]
         write: bool,
     },
+    /// List supported languages, their files and the kinds they produce
+    Languages {
+        #[arg(long, value_enum, default_value_t = Format::Pretty)]
+        format: Format,
+    },
     /// Report every occurrence that should be renamed; --fix applies them
     Lint {
         #[command(flatten)]
@@ -74,6 +79,10 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     let (common, write, is_lint) = match cli.cmd {
         Cmd::Run { common, write } => (common, write, false),
         Cmd::Lint { common, fix } => (common, fix, true),
+        Cmd::Languages { format } => {
+            print!("{}", report::languages(format == Format::Json));
+            return Ok(ExitCode::SUCCESS);
+        }
     };
     let cfg_path = common
         .config

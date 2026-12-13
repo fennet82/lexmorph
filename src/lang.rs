@@ -1,75 +1,185 @@
+use crate::config::Kind;
+use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 use tree_sitter::{Language, Query};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Lang {
-    Ts,
-    Tsx,
-    Js,
-    Go,
-    Rust,
-    Java,
-    CSharp,
-    Python,
-    Yaml,
+/// One supported language: how files are recognized and how they are parsed.
+pub struct LangSpec {
+    pub name: &'static str,
+    pub exts: &'static [&'static str],
+    /// exact file names (`Gemfile`)
+    pub files: &'static [&'static str],
+    /// file-name prefixes (`Dockerfile.`, `.env.`)
+    pub prefixes: &'static [&'static str],
+    /// renames here change an external contract (wire, API, database, ...)
+    pub contract: Option<&'static str>,
+    language: fn() -> Language,
+    query_src: &'static str,
 }
 
-macro_rules! query {
-    ($lang:expr, $file:literal) => {{
-        static Q: LazyLock<Query> = LazyLock::new(|| {
-            Query::new(
-                &$lang.language(),
-                include_str!(concat!("../queries/", $file)),
-            )
-            .expect($file)
-        });
-        &Q
-    }};
+macro_rules! lang {
+    ($name:literal, [$($ext:literal),*], [$($file:literal),*], [$($pre:literal),*], $contract:expr, $lang:expr, $q:literal) => {
+        LangSpec {
+            name: $name,
+            exts: &[$($ext),*],
+            files: &[$($file),*],
+            prefixes: &[$($pre),*],
+            contract: $contract,
+            language: || $lang.into(),
+            query_src: include_str!(concat!("../queries/", $q)),
+        }
+    };
 }
+
+pub static LANGS: &[LangSpec] = &[
+    lang!(
+        "typescript",
+        ["ts", "mts", "cts"],
+        [],
+        [],
+        None,
+        tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
+        "ts.scm"
+    ),
+    lang!(
+        "tsx",
+        ["tsx"],
+        [],
+        [],
+        None,
+        tree_sitter_typescript::LANGUAGE_TSX,
+        "ts.scm"
+    ),
+    lang!(
+        "javascript",
+        ["js", "jsx", "mjs", "cjs"],
+        [],
+        [],
+        None,
+        tree_sitter_javascript::LANGUAGE,
+        "js.scm"
+    ),
+    lang!(
+        "go",
+        ["go"],
+        [],
+        [],
+        None,
+        tree_sitter_go::LANGUAGE,
+        "go.scm"
+    ),
+    lang!(
+        "rust",
+        ["rs"],
+        [],
+        [],
+        None,
+        tree_sitter_rust::LANGUAGE,
+        "rust.scm"
+    ),
+    lang!(
+        "java",
+        ["java"],
+        [],
+        [],
+        None,
+        tree_sitter_java::LANGUAGE,
+        "java.scm"
+    ),
+    lang!(
+        "csharp",
+        ["cs"],
+        [],
+        [],
+        None,
+        tree_sitter_c_sharp::LANGUAGE,
+        "csharp.scm"
+    ),
+    lang!(
+        "python",
+        ["py"],
+        [],
+        [],
+        None,
+        tree_sitter_python::LANGUAGE,
+        "python.scm"
+    ),
+    lang!(
+        "yaml",
+        ["yml", "yaml"],
+        [],
+        [],
+        None,
+        tree_sitter_yaml::LANGUAGE,
+        "yaml.scm"
+    ),
+];
+
+static QUERIES: LazyLock<Vec<OnceLock<Query>>> =
+    LazyLock::new(|| LANGS.iter().map(|_| OnceLock::new()).collect());
+
+/// Index into [`LANGS`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Lang(pub usize);
 
 impl Lang {
+    /// Exact file name first, then file-name prefix, then extension.
     pub fn from_path(p: &Path) -> Option<Lang> {
-        Some(match p.extension()?.to_str()? {
-            "ts" | "mts" | "cts" => Lang::Ts,
-            "tsx" => Lang::Tsx,
-            "js" | "jsx" | "mjs" | "cjs" => Lang::Js,
-            "go" => Lang::Go,
-            "rs" => Lang::Rust,
-            "java" => Lang::Java,
-            "cs" => Lang::CSharp,
-            "py" => Lang::Python,
-            "yml" | "yaml" => Lang::Yaml,
-            _ => return None,
-        })
+        let name = p.file_name()?.to_str()?;
+        let find = |hit: &dyn Fn(&LangSpec) -> bool| LANGS.iter().position(hit).map(Lang);
+        find(&|s| s.files.contains(&name))
+            .or_else(|| find(&|s| s.prefixes.iter().any(|pre| name.starts_with(pre))))
+            .or_else(|| {
+                let ext = p.extension()?.to_str()?;
+                find(&|s| s.exts.contains(&ext))
+            })
+    }
+
+    pub fn spec(self) -> &'static LangSpec {
+        &LANGS[self.0]
     }
 
     pub fn language(self) -> Language {
-        match self {
-            Lang::Ts => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-            Lang::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
-            Lang::Js => tree_sitter_javascript::LANGUAGE.into(),
-            Lang::Go => tree_sitter_go::LANGUAGE.into(),
-            Lang::Rust => tree_sitter_rust::LANGUAGE.into(),
-            Lang::Java => tree_sitter_java::LANGUAGE.into(),
-            Lang::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
-            Lang::Python => tree_sitter_python::LANGUAGE.into(),
-            Lang::Yaml => tree_sitter_yaml::LANGUAGE.into(),
-        }
+        (self.spec().language)()
     }
 
-    /// Compiled once per language.
+    /// Compiled once per language, on first use.
     pub fn query(self) -> &'static Query {
-        match self {
-            Lang::Ts => query!(Lang::Ts, "ts.scm"),
-            Lang::Tsx => query!(Lang::Tsx, "ts.scm"),
-            Lang::Js => query!(Lang::Js, "js.scm"),
-            Lang::Go => query!(Lang::Go, "go.scm"),
-            Lang::Rust => query!(Lang::Rust, "rust.scm"),
-            Lang::Java => query!(Lang::Java, "java.scm"),
-            Lang::CSharp => query!(Lang::CSharp, "csharp.scm"),
-            Lang::Python => query!(Lang::Python, "python.scm"),
-            Lang::Yaml => query!(Lang::Yaml, "yaml.scm"),
+        QUERIES[self.0].get_or_init(|| {
+            Query::new(&self.language(), self.spec().query_src)
+                .unwrap_or_else(|e| panic!("queries for {}: {e}", self.spec().name))
+        })
+    }
+}
+
+/// Kinds a language's query can produce (from its `def.*` / `text.*` captures).
+pub fn kinds(lang: Lang) -> BTreeSet<Kind> {
+    lang.query()
+        .capture_names()
+        .iter()
+        .filter_map(|c| c.strip_prefix("def.").or_else(|| c.strip_prefix("text.")))
+        .filter_map(Kind::parse)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_language_loads() {
+        for (i, spec) in LANGS.iter().enumerate() {
+            let mut p = tree_sitter::Parser::new();
+            p.set_language(&Lang(i).language())
+                .unwrap_or_else(|e| panic!("{}: {e}", spec.name));
+            let _ = Lang(i).query();
         }
+    }
+    #[test]
+    fn from_path_by_name() {
+        let name = |p: &str| Lang::from_path(Path::new(p)).map(|l| l.spec().name);
+        assert_eq!(name("a/b.tsx"), Some("tsx"));
+        assert_eq!(name("x.unknown"), None);
     }
 }

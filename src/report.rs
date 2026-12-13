@@ -134,3 +134,51 @@ pub fn json(plan: &Plan, findings: &[Finding], verify: &[(String, bool)]) -> Str
     };
     serde_json::to_string(&out).expect("plan serializes")
 }
+
+/// Supported languages, for people (`pretty`) and for tooling (`json`).
+pub fn languages(json: bool) -> String {
+    use crate::lang::{LANGS, Lang, kinds};
+    let rows: Vec<_> = (0..LANGS.len())
+        .map(|i| {
+            let s = Lang(i).spec();
+            let files: Vec<String> = s
+                .files
+                .iter()
+                .map(|f| f.to_string())
+                .chain(s.prefixes.iter().map(|p| format!("{p}*")))
+                .collect();
+            let kinds: Vec<&str> = kinds(Lang(i)).into_iter().map(|k| k.as_str()).collect();
+            (s, files, kinds)
+        })
+        .collect();
+    if json {
+        let v: Vec<_> = rows
+            .iter()
+            .map(|(s, files, kinds)| {
+                serde_json::json!({ "name": s.name, "extensions": s.exts, "files": files, "kinds": kinds, "contract": s.contract })
+            })
+            .collect();
+        return serde_json::to_string_pretty(&v).expect("serializes") + "\n";
+    }
+    let mut out = String::new();
+    for (s, files, kinds) in rows {
+        let exts: Vec<String> = s
+            .exts
+            .iter()
+            .map(|e| format!(".{e}"))
+            .chain(files)
+            .collect();
+        let contract = s
+            .contract
+            .map(|c| format!("  [contract: {c}]"))
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "{:<12} {:<40} {}{contract}",
+            s.name,
+            exts.join(" "),
+            kinds.join(" ")
+        );
+    }
+    out
+}

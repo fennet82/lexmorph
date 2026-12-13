@@ -201,3 +201,32 @@ fn python_fixture() {
 fn yaml_fixture() {
     fixture_round_trip("yaml", &[]);
 }
+
+#[test]
+fn languages_lists_json() {
+    let o = Command::new(env!("CARGO_BIN_EXE_lexmorph"))
+        .args(["languages", "--format", "json"])
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let ts = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["name"] == "typescript")
+        .unwrap();
+    assert!(
+        ts["extensions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e == "ts")
+    );
+    assert!(
+        ts["kinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|k| k == "function")
+    );
+}

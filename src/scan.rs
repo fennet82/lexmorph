@@ -53,17 +53,7 @@ impl Project {
 }
 
 fn kind_of(name: &str) -> Kind {
-    match name {
-        "function" => Kind::Function,
-        "type" => Kind::Type,
-        "variable" => Kind::Variable,
-        "parameter" => Kind::Parameter,
-        "field" => Kind::Field,
-        "label" => Kind::Label,
-        "string" => Kind::String,
-        "comment" => Kind::Comment,
-        other => panic!("query capture uses unknown kind {other:?}"),
-    }
+    Kind::parse(name).unwrap_or_else(|| panic!("query capture uses unknown kind {name:?}"))
 }
 
 fn cap_of(name: &str) -> Cap {
@@ -99,7 +89,13 @@ fn walk(root: &Path, cfg: &Config) -> Vec<(PathBuf, Option<usize>)> {
     let mut out: Vec<_> = ignore::WalkBuilder::new(root)
         .require_git(false)
         .hidden(false)
-        .filter_entry(|e| e.file_name() != ".git")
+        .filter_entry({
+            let (root, exclude) = (root.to_path_buf(), cfg.exclude.clone());
+            move |e| {
+                let rel = e.path().strip_prefix(&root).unwrap_or(e.path());
+                e.file_name() != ".git" && (rel.as_os_str().is_empty() || !exclude.is_match(rel))
+            }
+        })
         .build()
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
@@ -239,7 +235,7 @@ pub fn project(root: &Path, cfg: &Config) -> Project {
 mod tests {
     use super::*;
     use Cap::*;
-    use Kind::*;
+    use Kind::{Comment, Field, Function, Label, Parameter};
     use std::fs;
 
     const CFG: &str = "[[words]]\nfrom = \"bla\"\nto = \"hello\"\n[files.\"**/*\"]\nkinds = []\n";
@@ -359,6 +355,28 @@ mod tests {
             .map(|f| f.0)
             .collect();
         assert_eq!(files, vec![PathBuf::from(".github/workflows/ci.yml")]);
+    }
+    #[test]
+    fn builtin_excludes_win_over_globs() {
+        let d = tempfile::tempdir().unwrap();
+        for f in [
+            "package-lock.json",
+            "node_modules/x/a.ts",
+            "dist/app.min.js",
+            "migrations/1.sql",
+            "a.ts",
+        ] {
+            let p = d.path().join(f);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, "bla").unwrap();
+        }
+        let cfg = format!("exclude = [\"migrations/**\"]\n{CFG}");
+        let files: Vec<_> = project(d.path(), &Config::parse(&cfg).unwrap())
+            .files
+            .into_iter()
+            .map(|f| f.0)
+            .collect();
+        assert_eq!(files, vec![PathBuf::from("a.ts")]);
     }
     #[test]
     fn gitignore_respected_without_git() {

@@ -14,11 +14,31 @@ pub enum Kind {
     Label,
     String,
     Comment,
+    Text,
+    Selector,
     File,
     Folder,
 }
 
 impl Kind {
+    pub fn parse(s: &str) -> Option<Kind> {
+        const ALL: [Kind; 12] = [
+            Kind::Function,
+            Kind::Type,
+            Kind::Variable,
+            Kind::Parameter,
+            Kind::Field,
+            Kind::Label,
+            Kind::String,
+            Kind::Comment,
+            Kind::Text,
+            Kind::Selector,
+            Kind::File,
+            Kind::Folder,
+        ];
+        ALL.into_iter().find(|k| k.as_str() == s)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Function => "function",
@@ -29,6 +49,8 @@ impl Kind {
             Kind::Label => "label",
             Kind::String => "string",
             Kind::Comment => "comment",
+            Kind::Text => "text",
+            Kind::Selector => "selector",
             Kind::File => "file",
             Kind::Folder => "folder",
         }
@@ -50,8 +72,29 @@ pub struct Config {
     pub pairs: Vec<Pair>,
     pub keep: HashSet<String>,
     pub rules: Vec<Rule>,
+    /// built-in excludes plus the config's `exclude`
+    pub exclude: globset::GlobSet,
     matchers: Vec<globset::GlobMatcher>,
 }
+
+/// Never walked, whatever the globs say: lockfiles, generated bundles, third-party trees.
+pub const BUILTIN_EXCLUDES: &[&str] = &[
+    "**/package-lock.json",
+    "**/yarn.lock",
+    "**/pnpm-lock.yaml",
+    "**/Cargo.lock",
+    "**/go.sum",
+    "**/poetry.lock",
+    "**/Pipfile.lock",
+    "**/Gemfile.lock",
+    "**/composer.lock",
+    "**/*.lock",
+    "**/*.min.js",
+    "**/*.min.css",
+    "**/*.map",
+    "**/node_modules",
+    "**/vendor",
+];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -75,6 +118,8 @@ struct RawRule {
 struct Raw {
     #[serde(default)]
     keep: Vec<String>,
+    #[serde(default)]
+    exclude: Vec<String>,
     words: Vec<RawWord>,
     #[serde(default)]
     files: toml::Table,
@@ -127,11 +172,21 @@ impl Config {
                 verify: r.verify,
             });
         }
+        let mut ex = globset::GlobSetBuilder::new();
+        for g in BUILTIN_EXCLUDES
+            .iter()
+            .copied()
+            .chain(raw.exclude.iter().map(String::as_str))
+        {
+            ex.add(globset::Glob::new(g).map_err(|e| anyhow::anyhow!("exclude {g:?}: {e}"))?);
+        }
+        let exclude = ex.build()?;
         Ok(Config {
             path: None,
             pairs,
             keep: raw.keep.into_iter().collect(),
             rules,
+            exclude,
             matchers,
         })
     }
@@ -181,6 +236,14 @@ kinds = ["comment"]
         assert_eq!(c.rules[0].mode, Mode::Segment);
         assert_eq!(c.rules[1].mode, Mode::Substring);
         assert!(c.keep.contains("helloWorld"));
+    }
+    #[test]
+    fn parses_exclude() {
+        let e = format!(
+            "{:#}",
+            Config::parse("exclude = [\"a/[\"]\n[[words]]\nfrom = \"a\"\nto = \"b\"").unwrap_err()
+        );
+        assert!(e.contains("a/["), "{e}");
     }
     #[test]
     fn reversed_swaps_pairs() {
