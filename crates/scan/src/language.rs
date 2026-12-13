@@ -11,16 +11,8 @@ use tree_sitter::Query;
 
 /// One supported language: how files are recognized and how they are parsed.
 pub struct Spec {
-    /// The language's name (`typescript`).
+    /// The language's name (`typescript`), its key in `[languages.<name>]`.
     pub name: &'static str,
-    /// File extensions, without the dot.
-    pub extensions: &'static [&'static str],
-    /// Exact file names (`Gemfile`).
-    pub files: &'static [&'static str],
-    /// File-name prefixes (`Dockerfile.`, `.env.`).
-    pub prefixes: &'static [&'static str],
-    /// What a rename here changes outside the repo (wire, API, database, ...).
-    pub contract: Option<&'static str>,
     /// Builds the grammar.
     grammar: fn() -> tree_sitter::Language,
     /// The query files, concatenated.
@@ -37,15 +29,11 @@ impl std::fmt::Debug for Spec {
     }
 }
 
-/// Builds a [`Spec`]: name, extensions, file names, prefixes, contract, grammar, query files.
+/// Builds a [`Spec`]: name, grammar, query files.
 macro_rules! language {
-    ($name:literal, [$($extension:literal),*], [$($file:literal),*], [$($prefix:literal),*], $contract:expr, $grammar:expr, $($query:literal)+) => {
+    ($name:literal, $grammar:expr, $($query:literal)+) => {
         Spec {
             name: $name,
-            extensions: &[$($extension),*],
-            files: &[$($file),*],
-            prefixes: &[$($prefix),*],
-            contract: $contract,
             grammar: || $grammar.into(),
             query_source: concat!($(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/queries/", $query))),+),
             query: OnceLock::new(),
@@ -54,46 +42,46 @@ macro_rules! language {
 }
 
 #[rustfmt::skip]
-/// Order matters only for display; lookups go by name, file name, prefix, then extension.
+/// Order matters only for display; `[languages.<name>]` in `default.toml` says which files are which.
 pub static LANGS: [Spec; 38] = [
-    language!("typescript", ["ts", "mts", "cts"], [], [], None, tree_sitter_typescript::LANGUAGE_TYPESCRIPT, "ts.scm"),
-    language!("tsx", ["tsx"], [], [], None, tree_sitter_typescript::LANGUAGE_TSX, "ts.scm" "jsx.scm"),
-    language!("javascript", ["js", "jsx", "mjs", "cjs"], [], [], None, tree_sitter_javascript::LANGUAGE, "js.scm" "jsx.scm"),
-    language!("go", ["go"], [], [], None, tree_sitter_go::LANGUAGE, "go.scm"),
-    language!("rust", ["rs"], [], [], None, tree_sitter_rust::LANGUAGE, "rust.scm"),
-    language!("java", ["java"], [], [], None, tree_sitter_java::LANGUAGE, "java.scm"),
-    language!("csharp", ["cs"], [], [], None, tree_sitter_c_sharp::LANGUAGE, "csharp.scm"),
-    language!("python", ["py"], [], [], None, tree_sitter_python::LANGUAGE, "python.scm"),
-    language!("yaml", ["yml", "yaml"], [], [], None, tree_sitter_yaml::LANGUAGE, "yaml.scm"),
-    language!("json", ["json", "jsonc"], [], [], None, tree_sitter_json::LANGUAGE, "json.scm"),
-    language!("toml", ["toml"], [], [], None, tree_sitter_toml_ng::LANGUAGE, "toml.scm"),
-    language!("ini", ["ini", "cfg"], [], [], None, tree_sitter_ini::LANGUAGE, "ini.scm"),
-    language!("xml", ["xml", "csproj", "props", "targets", "svg", "xaml"], [], [], None, tree_sitter_xml::LANGUAGE_XML, "xml.scm"),
-    language!("dotenv", [], [".env"], [".env."], None, tree_sitter_bash::LANGUAGE, "dotenv.scm"),
-    language!("markdown", ["md", "markdown"], [], [], None, tree_sitter_md::LANGUAGE, "markdown.scm"),
-    language!("c", ["c"], [], [], None, tree_sitter_c::LANGUAGE, "c.scm"),
-    language!("cpp", ["cc", "cpp", "cxx", "hpp", "hh", "hxx", "h"], [], [], None, tree_sitter_cpp::LANGUAGE, "cpp.scm"),
-    language!("kotlin", ["kt", "kts"], [], [], None, tree_sitter_kotlin_ng::LANGUAGE, "kotlin.scm"),
-    language!("swift", ["swift"], [], [], None, tree_sitter_swift::LANGUAGE, "swift.scm"),
-    language!("php", ["php"], [], [], None, tree_sitter_php::LANGUAGE_PHP, "php.scm"),
-    language!("ruby", ["rb", "rake"], ["Gemfile", "Rakefile"], [], None, tree_sitter_ruby::LANGUAGE, "ruby.scm"),
-    language!("bash", ["sh", "bash", "zsh"], [], [], None, tree_sitter_bash::LANGUAGE, "bash.scm"),
-    language!("hcl", ["tf", "tfvars", "hcl"], [], [], Some("infrastructure state"), tree_sitter_hcl::LANGUAGE, "hcl.scm"),
-    language!("scala", ["scala", "sc"], [], [], None, tree_sitter_scala::LANGUAGE, "scala.scm"),
-    language!("dart", ["dart"], [], [], None, tree_sitter_dart::LANGUAGE, "dart.scm"),
-    language!("lua", ["lua"], [], [], None, tree_sitter_lua::LANGUAGE, "lua.scm"),
-    language!("elixir", ["ex", "exs"], [], [], None, tree_sitter_elixir::LANGUAGE, "elixir.scm"),
-    language!("html", ["html", "htm"], [], [], None, tree_sitter_html::LANGUAGE, "html.scm"),
-    language!("vue", ["vue"], [], [], None, VUE, "vue.scm"),
-    language!("svelte", ["svelte"], [], [], None, tree_sitter_svelte_ng::LANGUAGE, "svelte.scm"),
-    language!("astro", ["astro"], [], [], None, ASTRO, "astro.scm"),
-    language!("css", ["css"], [], [], None, tree_sitter_css::LANGUAGE, "css.scm"),
-    language!("scss", ["scss"], [], [], None, SCSS, "scss.scm"),
-    language!("less", ["less"], [], [], None, LESS, "less.scm"),
-    language!("sql", ["sql"], [], [], Some("database schema"), tree_sitter_sequel::LANGUAGE, "sql.scm"),
-    language!("graphql", ["graphql", "gql"], [], [], Some("API"), tree_sitter_graphql::LANGUAGE, "graphql.scm"),
-    language!("protobuf", ["proto"], [], [], Some("wire"), tree_sitter_proto::LANGUAGE, "proto.scm"),
-    language!("dockerfile", ["dockerfile"], ["Dockerfile"], ["Dockerfile."], None, DOCKERFILE, "dockerfile.scm"),
+    language!("typescript", tree_sitter_typescript::LANGUAGE_TYPESCRIPT, "ts.scm"),
+    language!("tsx", tree_sitter_typescript::LANGUAGE_TSX, "ts.scm" "jsx.scm"),
+    language!("javascript", tree_sitter_javascript::LANGUAGE, "js.scm" "jsx.scm"),
+    language!("go", tree_sitter_go::LANGUAGE, "go.scm"),
+    language!("rust", tree_sitter_rust::LANGUAGE, "rust.scm"),
+    language!("java", tree_sitter_java::LANGUAGE, "java.scm"),
+    language!("csharp", tree_sitter_c_sharp::LANGUAGE, "csharp.scm"),
+    language!("python", tree_sitter_python::LANGUAGE, "python.scm"),
+    language!("yaml", tree_sitter_yaml::LANGUAGE, "yaml.scm"),
+    language!("json", tree_sitter_json::LANGUAGE, "json.scm"),
+    language!("toml", tree_sitter_toml_ng::LANGUAGE, "toml.scm"),
+    language!("ini", tree_sitter_ini::LANGUAGE, "ini.scm"),
+    language!("xml", tree_sitter_xml::LANGUAGE_XML, "xml.scm"),
+    language!("dotenv", tree_sitter_bash::LANGUAGE, "dotenv.scm"),
+    language!("markdown", tree_sitter_md::LANGUAGE, "markdown.scm"),
+    language!("c", tree_sitter_c::LANGUAGE, "c.scm"),
+    language!("cpp", tree_sitter_cpp::LANGUAGE, "cpp.scm"),
+    language!("kotlin", tree_sitter_kotlin_ng::LANGUAGE, "kotlin.scm"),
+    language!("swift", tree_sitter_swift::LANGUAGE, "swift.scm"),
+    language!("php", tree_sitter_php::LANGUAGE_PHP, "php.scm"),
+    language!("ruby", tree_sitter_ruby::LANGUAGE, "ruby.scm"),
+    language!("bash", tree_sitter_bash::LANGUAGE, "bash.scm"),
+    language!("hcl", tree_sitter_hcl::LANGUAGE, "hcl.scm"),
+    language!("scala", tree_sitter_scala::LANGUAGE, "scala.scm"),
+    language!("dart", tree_sitter_dart::LANGUAGE, "dart.scm"),
+    language!("lua", tree_sitter_lua::LANGUAGE, "lua.scm"),
+    language!("elixir", tree_sitter_elixir::LANGUAGE, "elixir.scm"),
+    language!("html", tree_sitter_html::LANGUAGE, "html.scm"),
+    language!("vue", VUE, "vue.scm"),
+    language!("svelte", tree_sitter_svelte_ng::LANGUAGE, "svelte.scm"),
+    language!("astro", ASTRO, "astro.scm"),
+    language!("css", tree_sitter_css::LANGUAGE, "css.scm"),
+    language!("scss", SCSS, "scss.scm"),
+    language!("less", LESS, "less.scm"),
+    language!("sql", tree_sitter_sequel::LANGUAGE, "sql.scm"),
+    language!("graphql", tree_sitter_graphql::LANGUAGE, "graphql.scm"),
+    language!("protobuf", tree_sitter_proto::LANGUAGE, "proto.scm"),
+    language!("dockerfile", DOCKERFILE, "dockerfile.scm"),
 ];
 
 /// A supported language: an entry of [`LANGS`].
@@ -128,23 +116,14 @@ impl Language {
 
     /// By a fence info string or `language` attribute: a language name or extension (`ts`, `python`).
     #[must_use]
-    pub fn by_token(token: &str) -> Option<Self> {
-        let lowered = token.trim().to_ascii_lowercase();
-        let hit = |spec: &Spec| spec.name == lowered || spec.extensions.contains(&lowered.as_str());
-        Self::all().find(|spec| hit(spec.0))
+    pub fn by_token(languages: &config::languages::Languages, token: &str) -> Option<Self> {
+        config::languages::of_token(languages, token).and_then(Self::by_name)
     }
 
-    /// Exact file name first, then file-name prefix, then extension.
+    /// The language of `path`, as the config's `[languages.<name>]` patterns recognize it.
     #[must_use]
-    pub fn from_path(path: &Path) -> Option<Self> {
-        let name = path.file_name()?.to_str()?;
-        let find = |hit: &dyn Fn(&Spec) -> bool| Self::all().find(|language| hit(language.0));
-        find(&|spec| spec.files.contains(&name))
-            .or_else(|| find(&|spec| spec.prefixes.iter().any(|prefix| name.starts_with(prefix))))
-            .or_else(|| {
-                let extension = path.extension()?.to_str()?;
-                find(&|spec| spec.extensions.contains(&extension))
-            })
+    pub fn from_path(languages: &config::languages::Languages, path: &Path) -> Option<Self> {
+        config::languages::of_path(languages, path).and_then(Self::by_name)
     }
 
     /// The language's static description.
@@ -240,15 +219,13 @@ mod tests {
         }
     }
     #[test]
-    fn from_path_by_name() {
-        let name =
-            |path: &str| Language::from_path(Path::new(path)).map(|language| language.spec().name);
-        assert_eq!(name("a/b.tsx"), Some("tsx"));
-        assert_eq!(name("x.unknown"), None);
-        assert_eq!(name(".env"), Some("dotenv"));
-        assert_eq!(name("app/.env.production"), Some("dotenv"));
-        assert_eq!(name("Gemfile"), Some("ruby"));
-        assert_eq!(name("Dockerfile"), Some("dockerfile"));
-        assert_eq!(name("docker/Dockerfile.prod"), Some("dockerfile"));
+    fn default_config_names_every_language() {
+        let config = config::Config::parse("[[words]]\nfrom = \"a\"\nto = \"b\"\n").unwrap();
+        let configured: Vec<&str> = config.languages.keys().map(String::as_str).collect();
+        let mut supported: Vec<&str> = Language::all()
+            .map(|language| language.spec().name)
+            .collect();
+        supported.sort_unstable();
+        assert_eq!(configured, supported);
     }
 }

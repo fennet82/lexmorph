@@ -196,56 +196,78 @@ fn kind_for(text: &str, range: Range<usize>, case_source: &str, to: &[String]) -
 #[must_use]
 pub fn find(text: &str, pairs: &[Pair], mode: Mode) -> Vec<Hit> {
     let lower = text.to_ascii_lowercase();
-    let segments = segments(text);
-    let mut hits = Vec::new();
-    let mut index = 0;
-    'outer: while index < segments.len() {
-        for pair in pairs {
-            let Some(window) = segments.get(index..index + pair.from.len()) else {
-                continue;
-            };
-            let same = |(range, word): (&Range<usize>, &String)| {
-                lower.get(range.clone()) == Some(word.as_str())
-            };
-            if let (Some(first), Some(last)) = (window.first(), window.last())
-                && window.iter().zip(&pair.from).all(same)
-            {
-                let count = window.len();
-                let range = first.start..last.end;
-                let lead = text.get(first.clone()).unwrap_or_default();
-                let kind = kind_for(text, range.clone(), lead, &pair.to);
-                hits.push(Hit { range, kind });
-                index += count;
-                continue 'outer;
-            }
-        }
-        index += 1;
-    }
+    let mut hits = segment_hits(text, &lower, pairs);
     for pair in pairs {
-        let needle = pair.from.concat();
-        if needle.is_empty() {
-            continue;
-        }
-        for (at, _) in lower.match_indices(&needle) {
-            let range = at..at + needle.len();
-            if hits
-                .iter()
-                .any(|hit| hit.range.start < range.end && range.start < hit.range.end)
-            {
-                continue;
-            }
-            let kind = match mode {
-                Mode::Segment => HitKind::Possible,
-                Mode::Substring => {
-                    let source = text.get(range.clone()).unwrap_or_default();
-                    kind_for(text, range.clone(), source, &pair.to)
-                }
-            };
-            hits.push(Hit { range, kind });
-        }
+        substring_hits(text, &lower, pair, mode, &mut hits);
     }
     hits.sort_by_key(|hit| hit.range.start);
     hits
+}
+
+/// Matches made of whole segments (`bla` in `getBlaCount`), left to right, longest pair first.
+fn segment_hits(text: &str, lower: &str, pairs: &[Pair]) -> Vec<Hit> {
+    let segments = segments(text);
+    let mut hits = Vec::new();
+    let mut index = 0;
+    while index < segments.len() {
+        let found = pairs.iter().find_map(|pair| {
+            window_at(&segments, lower, index, pair).map(|(range, count)| (range, count, pair))
+        });
+        let Some((range, count, pair)) = found else {
+            index += 1;
+            continue;
+        };
+        let lead = text
+            .get(segments.get(index).cloned().unwrap_or_default())
+            .unwrap_or_default();
+        let kind = kind_for(text, range.clone(), lead, &pair.to);
+        hits.push(Hit { range, kind });
+        index += count;
+    }
+    hits
+}
+
+/// The text range and segment count of `pair.from` if the segments at `index` spell it.
+fn window_at(
+    segments: &[Range<usize>],
+    lower: &str,
+    index: usize,
+    pair: &Pair,
+) -> Option<(Range<usize>, usize)> {
+    let window = segments.get(index..index + pair.from.len())?;
+    let same =
+        |(range, word): (&Range<usize>, &String)| lower.get(range.clone()) == Some(word.as_str());
+    let (first, last) = (window.first()?, window.last()?);
+    window
+        .iter()
+        .zip(&pair.from)
+        .all(same)
+        .then_some((first.start..last.end, window.len()))
+}
+
+/// Adds matches of `pair` inside a segment (`bla` in `blah`) that no earlier hit covers.
+fn substring_hits(text: &str, lower: &str, pair: &Pair, mode: Mode, hits: &mut Vec<Hit>) {
+    let needle = pair.from.concat();
+    if needle.is_empty() {
+        return;
+    }
+    for (at, _) in lower.match_indices(&needle) {
+        let range = at..at + needle.len();
+        let covered = hits
+            .iter()
+            .any(|hit| hit.range.start < range.end && range.start < hit.range.end);
+        if covered {
+            continue;
+        }
+        let kind = match mode {
+            Mode::Segment => HitKind::Possible,
+            Mode::Substring => {
+                let source = text.get(range.clone()).unwrap_or_default();
+                kind_for(text, range.clone(), source, &pair.to)
+            }
+        };
+        hits.push(Hit { range, kind });
+    }
 }
 
 /// Applies only `Rename` hits.
@@ -275,26 +297,19 @@ mod tests {
 
     #[test]
     fn segment_cases() {
-        assert_eq!(
-            rename("getBlaById", "bla", "hello", Segment),
-            "getHelloById"
-        );
-        assert_eq!(rename("BLA_MAX", "bla", "hello", Segment), "HELLO_MAX");
-        assert_eq!(rename("bla", "bla", "hello", Segment), "hello");
-        assert_eq!(rename("Bla", "bla", "hello", Segment), "Hello");
-        assert_eq!(
-            rename("XMLBlaParser", "bla", "hello", Segment),
-            "XMLHelloParser"
-        );
-        assert_eq!(rename("bla2go", "bla", "hello", Segment), "hello2go");
-        assert_eq!(
-            rename("// the bla handler", "bla", "hello", Segment),
-            "// the hello handler"
-        );
-        assert_eq!(
-            rename("acme/bla:1.0", "bla", "hello", Segment),
-            "acme/hello:1.0"
-        );
+        let cases = [
+            ("getBlaById", "getHelloById"),
+            ("BLA_MAX", "HELLO_MAX"),
+            ("bla", "hello"),
+            ("Bla", "Hello"),
+            ("XMLBlaParser", "XMLHelloParser"),
+            ("bla2go", "hello2go"),
+            ("// the bla handler", "// the hello handler"),
+            ("acme/bla:1.0", "acme/hello:1.0"),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(rename(text, "bla", "hello", Segment), expected, "{text}");
+        }
     }
     #[test]
     fn possible_and_substring() {

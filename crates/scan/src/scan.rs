@@ -139,6 +139,7 @@ fn scan_file(
     relative_path: &Path,
     rule: usize,
     words: &[String],
+    config: &Config,
 ) -> File {
     let mut scanned = File {
         relative_path: relative_path.to_path_buf(),
@@ -150,7 +151,7 @@ fn scan_file(
         externals: std::collections::BTreeMap::new(),
         lines: std::sync::OnceLock::default(),
     };
-    let Some(language) = language::Language::from_path(relative_path) else {
+    let Some(language) = language::Language::from_path(&config.languages, relative_path) else {
         return scanned;
     };
     let Ok(bytes) = std::fs::read(root.join(relative_path)) else {
@@ -174,6 +175,7 @@ fn scan_file(
         parser,
         source: &scanned.source,
         words,
+        config,
         best: capture::Best::default(),
         skipped: Vec::new(),
         externals: std::collections::BTreeMap::new(),
@@ -222,7 +224,7 @@ pub fn project(root: &Path, config: &Config) -> Project {
         .par_iter()
         .filter_map(|(relative_path, rule)| rule.map(|rule_index| (relative_path, rule_index)))
         .map_init(tree_sitter::Parser::new, |parser, (relative_path, rule)| {
-            scan_file(parser, root, relative_path, rule, &words)
+            scan_file(parser, root, relative_path, rule, &words, config)
         })
         .collect();
     let modules = project_modules(root, &files);

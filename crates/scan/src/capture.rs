@@ -105,6 +105,8 @@ pub struct Collector<'a> {
     pub source: &'a str,
     /// ASCII-lowercased dictionary words; text without one of them is skipped.
     pub words: &'a [String],
+    /// The config: which language an embedded region names, and how deep regions nest.
+    pub config: &'a config::Config,
     /// The winning capture for each range so far.
     pub best: Best,
     /// Embedded regions skipped for syntax errors: (offset, language name).
@@ -120,9 +122,6 @@ impl std::fmt::Debug for Collector<'_> {
             .finish_non_exhaustive()
     }
 }
-
-/// Injection depth limit (md → html → script).
-const MAX_DEPTH: usize = 3;
 
 impl Collector<'_> {
     /// Whether `source[range]` contains a dictionary word, ignoring ASCII case.
@@ -153,35 +152,93 @@ impl Collector<'_> {
 
     /// Records the part of `range` that `cut` selects as `capture`, if it holds a word.
     fn record(&mut self, range: Range<usize>, capture: Capture, cut: Cut, pattern: usize) {
-        let text = self.source.get(range.clone()).unwrap_or_default();
-        let range = match cut {
-            Cut::Classes | Cut::Names => {
-                let tokens = if cut == Cut::Classes {
-                    class_tokens(self.source, range)
-                } else {
-                    identifier_tokens(self.source, range)
-                };
-                for token in tokens {
-                    if self.has_word(token.clone()) {
-                        self.insert(token, capture, pattern);
-                    }
-                }
-                return;
+        let tokens = match cut {
+            Cut::Classes => class_tokens(self.source, range),
+            Cut::Names => identifier_tokens(self.source, range),
+            Cut::Whole | Cut::Value | Cut::Trim => {
+                let token = cut_range(self.source, range, capture, cut);
+                return self.record_token(token, capture, pattern);
             }
-            Cut::Value => range.start + text.find('=').map_or(0, |index| index + 1)..range.end,
-            Cut::Trim => {
-                range.start + text.len() - text.trim_start_matches(SIGILS).len()..range.end
-            }
-            Cut::Whole if matches!(capture, Capture::Import | Capture::Include) => unquote(text)
-                .map_or_else(
-                    || range.clone(),
-                    |quoted| range.start + 1..range.start + 1 + quoted.len(),
-                ),
-            Cut::Whole => range,
         };
-        if self.has_word(range.clone()) {
-            self.insert(range, capture, pattern);
+        for token in tokens {
+            self.record_token(token, capture, pattern);
         }
+    }
+
+    /// Records `token` as `capture` if it holds a dictionary word.
+    fn record_token(&mut self, token: Range<usize>, capture: Capture, pattern: usize) {
+        if self.has_word(token.clone()) {
+            self.insert(token, capture, pattern);
+        }
+    }
+
+    /// Handles one capture of a match; returns the language to parse its range as, if any.
+    fn visit(
+        &mut self,
+        matched: &tree_sitter::QueryMatch<'_, '_>,
+        roles: &[Option<Role>],
+        node_capture: &tree_sitter::QueryCapture<'_>,
+    ) -> Option<Language> {
+        let range = node_capture.node.byte_range();
+        match roles.get(node_capture.index as usize).copied().flatten()? {
+            Role::Helper | Role::InjectLanguage | Role::ExternalFrom => None,
+            Role::Record(capture, cut) => {
+                self.record(range, capture, cut, matched.pattern_index);
+                None
+            }
+            Role::External => {
+                let module = sibling(self.source, matched, roles, |role| {
+                    matches!(role, Role::ExternalFrom)
+                });
+                let name = self.source.get(range)?;
+                self.externals
+                    .insert(name.to_owned(), module.unwrap_or_default().to_owned());
+                None
+            }
+            Role::Inject(child_language) => Some(child_language),
+            Role::InjectContent => sibling(self.source, matched, roles, |role| {
+                matches!(role, Role::InjectLanguage)
+            })
+            .and_then(|token| Language::by_token(&self.config.languages, token)),
+        }
+    }
+
+    /// Queues the captured region for parsing as `child`, if there is one and it holds a word.
+    fn propose(
+        &self,
+        inject: &mut Injections,
+        child: Option<Language>,
+        pattern: usize,
+        node_capture: &tree_sitter::QueryCapture<'_>,
+    ) {
+        let range = node_capture.node.byte_range();
+        let Some(child_language) = child.filter(|_| self.has_word(range.clone())) else {
+            return;
+        };
+        let candidate = (pattern, node_capture.node.range(), child_language);
+        let entry = inject.entry(range).or_insert(candidate);
+        if candidate.0 < entry.0 {
+            *entry = candidate;
+        }
+    }
+
+    /// Parses `region` of the source (all of it for `None`) as `language`.
+    fn parse(
+        &mut self,
+        language: Language,
+        region: Option<tree_sitter::Range>,
+    ) -> Result<tree_sitter::Tree, Problem> {
+        let grammar = |error: &dyn std::fmt::Display| Problem::Grammar(error.to_string());
+        self.parser
+            .set_language(&language.grammar())
+            .map_err(|error| grammar(&error))?;
+        self.parser
+            .set_included_ranges(region.as_slice())
+            .map_err(|error| grammar(&error))?;
+        self.parser
+            .parse(self.source, None)
+            .filter(|parsed| !parsed.root_node().has_error())
+            .ok_or(Problem::ParseError)
     }
 
     /// Runs `language`'s query over the source (only `region` for embedded code), then its injections.
@@ -196,74 +253,24 @@ impl Collector<'_> {
         region: Option<tree_sitter::Range>,
         depth: usize,
     ) -> Result<(), Problem> {
-        let grammar = |error: &dyn std::fmt::Display| Problem::Grammar(error.to_string());
-        let query = language.query().map_err(|error| grammar(&error))?;
-        self.parser
-            .set_language(&language.grammar())
-            .map_err(|error| grammar(&error))?;
-        self.parser
-            .set_included_ranges(region.as_slice())
-            .map_err(|error| grammar(&error))?;
-        let tree = self
-            .parser
-            .parse(self.source, None)
-            .filter(|parsed| !parsed.root_node().has_error())
-            .ok_or(Problem::ParseError)?;
+        let query = language
+            .query()
+            .map_err(|error| Problem::Grammar(error.to_owned()))?;
+        let tree = self.parse(language, region)?;
         let roles: Vec<Option<Role>> = query
             .capture_names()
             .iter()
             .map(|name| role(name))
             .collect();
-        let role_of = |index: u32| roles.get(index as usize).copied().flatten();
-        // child content range -> (pattern index, region, child_language); lowest pattern wins
-        let mut inject: HashMap<Range<usize>, (usize, tree_sitter::Range, Language)> =
-            HashMap::default();
+        let mut inject = Injections::default();
         let mut cursor = tree_sitter::QueryCursor::new();
         let mut matches = cursor.matches(query, tree.root_node(), self.source.as_bytes());
         while let Some(matched) = matches.next() {
             for node_capture in matched.captures() {
-                let range = node_capture.node.byte_range();
-                let child = match role_of(node_capture.index) {
-                    None | Some(Role::Helper | Role::InjectLanguage | Role::ExternalFrom) => {
-                        continue;
-                    }
-                    Some(Role::Record(capture, cut)) => {
-                        self.record(range, capture, cut, matched.pattern_index);
-                        continue;
-                    }
-                    Some(Role::External) => {
-                        let module = matched
-                            .captures()
-                            .iter()
-                            .find(|other| matches!(role_of(other.index), Some(Role::ExternalFrom)))
-                            .and_then(|other| self.source.get(other.node.byte_range()))
-                            .unwrap_or_default();
-                        if let Some(name) = self.source.get(range) {
-                            self.externals.insert(name.to_owned(), module.to_owned());
-                        }
-                        continue;
-                    }
-                    Some(Role::Inject(child_language)) => Some(child_language),
-                    Some(Role::InjectContent) => matched
-                        .captures()
-                        .iter()
-                        .find(|other| matches!(role_of(other.index), Some(Role::InjectLanguage)))
-                        .and_then(|other| self.source.get(other.node.byte_range()))
-                        .and_then(Language::by_token),
-                };
-                if let Some(child_language) =
-                    child.filter(|_| depth < MAX_DEPTH && self.has_word(range.clone()))
-                {
-                    let candidate = (
-                        matched.pattern_index,
-                        node_capture.node.range(),
-                        child_language,
-                    );
-                    let entry = inject.entry(range).or_insert(candidate);
-                    if matched.pattern_index < entry.0 {
-                        *entry = candidate;
-                    }
-                }
+                let child = self
+                    .visit(matched, &roles, node_capture)
+                    .filter(|_| depth < self.config.max_injection_depth);
+                self.propose(&mut inject, child, matched.pattern_index, node_capture);
             }
         }
         for (_, region, child_language) in inject.into_values() {
@@ -326,6 +333,44 @@ fn identifier_tokens(source: &str, range: Range<usize>) -> Vec<Range<usize>> {
     runs(source, range, |character| {
         character.is_ascii_alphanumeric() || character == '_' || character == '$'
     })
+}
+
+/// Embedded regions to parse: content range → (pattern index, region, language).
+type Injections = HashMap<Range<usize>, (usize, tree_sitter::Range, Language)>;
+
+/// The part of a captured `range` that `cut` keeps as the occurrence.
+fn cut_range(source: &str, range: Range<usize>, capture: Capture, cut: Cut) -> Range<usize> {
+    let text = source.get(range.clone()).unwrap_or_default();
+    match cut {
+        Cut::Value => range.start + text.find('=').map_or(0, |index| index + 1)..range.end,
+        Cut::Trim => range.start + text.len() - text.trim_start_matches(SIGILS).len()..range.end,
+        Cut::Whole if matches!(capture, Capture::Import | Capture::Include) => unquote(text)
+            .map_or_else(
+                || range.clone(),
+                |quoted| range.start + 1..range.start + 1 + quoted.len(),
+            ),
+        Cut::Whole | Cut::Classes | Cut::Names => range,
+    }
+}
+
+/// The text of the capture in `matched` whose role is `wanted`, if there is one.
+fn sibling<'a>(
+    source: &'a str,
+    matched: &tree_sitter::QueryMatch<'_, '_>,
+    roles: &[Option<Role>],
+    wanted: fn(Role) -> bool,
+) -> Option<&'a str> {
+    matched
+        .captures()
+        .iter()
+        .find(|other| {
+            roles
+                .get(other.index as usize)
+                .copied()
+                .flatten()
+                .is_some_and(wanted)
+        })
+        .and_then(|other| source.get(other.node.byte_range()))
 }
 
 #[cfg(test)]

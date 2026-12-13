@@ -8,8 +8,10 @@ use crate::io::{Output, report};
 ///
 /// # Errors
 ///
-/// Fails when the output cannot be written.
+/// [`Error::Config`] if the built-in `default.toml` is invalid; an I/O error when the output
+/// cannot be written.
 pub fn run(format: Format, io: &mut Output<'_>) -> Result<Status, Error> {
-    report::languages(io.stdout, format == Format::Json)?;
+    let languages = config::default_languages().map_err(Error::Config)?;
+    report::languages(io.stdout, &languages, format == Format::Json)?;
     Ok(Status::Clean)
 }

@@ -48,31 +48,9 @@ pub fn decide(
     rule: &Rule,
     config: &Config,
 ) -> Decision {
-    let renamed_somewhere = |kinds: &BTreeSet<Kind>| {
-        config
-            .rules
-            .iter()
-            .any(|other_rule| kinds.is_subset(&other_rule.kinds))
-    };
-    let not_enabled = |what: &str| {
-        let message =
-            format!("\"{name}\" is renamed where {what} is enabled, but not here; not renamed");
-        Decision::Warn(Code::NotEnabled, message)
-    };
     match capture {
         Capture::Text(kind) if rule.kinds.contains(&kind) => Decision::Rename(kind),
-        // a string or key that is exactly a renamed name probably refers to it
-        Capture::Text(kind) => match table.get(name) {
-            Some(kinds) if !kinds.is_empty() && renamed_somewhere(kinds) => {
-                let message = format!(
-                    "\"{name}\" equals a renamed {}, but {} is not enabled here; not renamed",
-                    kinds_list(kinds),
-                    kind.as_str()
-                );
-                Decision::Warn(Code::NotEnabled, message)
-            }
-            Some(_) | None => Decision::Leave,
-        },
+        Capture::Text(kind) => decide_text(name, kind, table, config),
         Capture::Include | Capture::Skip => Decision::Leave,
         Capture::Import => {
             let message = format!("import \"{name}\" contains \"{word}\"; imports are not renamed");
@@ -83,36 +61,74 @@ pub fn decide(
             let kinds = table
                 .get(name)
                 .map_or_default(|kinds| space(capture, kinds));
-            if kinds.is_empty() {
-                let what = if capture == Capture::Class {
-                    "in any stylesheet"
-                } else {
-                    "in the project"
-                };
-                return Decision::Warn(
-                    Code::External,
-                    format!("\"{name}\" is not defined {what}; not renamed"),
-                );
-            }
-            if kinds.is_subset(&rule.kinds) {
-                return kinds
-                    .first()
-                    .map_or(Decision::Leave, |&kind| Decision::Rename(kind));
-            }
-            if !kinds.is_disjoint(&rule.kinds) {
-                let on = kinds_list(kinds.intersection(&rule.kinds));
-                let message = format!(
-                    "\"{name}\" is defined as {}; only {on} enabled; not renamed",
-                    kinds_list(&kinds)
-                );
-                return Decision::Warn(Code::Ambiguous, message);
-            }
-            if renamed_somewhere(&kinds) {
-                not_enabled(&kinds_list(&kinds))
-            } else {
-                Decision::Leave
-            }
+            decide_name(capture, name, &kinds, rule, config)
         }
+    }
+}
+
+/// Whether some rule renames every kind in `kinds`.
+fn renamed_somewhere(config: &Config, kinds: &BTreeSet<Kind>) -> bool {
+    config
+        .rules
+        .iter()
+        .any(|other_rule| kinds.is_subset(&other_rule.kinds))
+}
+
+/// A string or key whose kind is off here: one that is exactly a renamed name probably refers to it.
+fn decide_text(name: &str, kind: Kind, table: &Table<'_>, config: &Config) -> Decision {
+    match table.get(name) {
+        Some(kinds) if !kinds.is_empty() && renamed_somewhere(config, kinds) => {
+            let message = format!(
+                "\"{name}\" equals a renamed {}, but {} is not enabled here; not renamed",
+                kinds_list(kinds),
+                kind.as_str()
+            );
+            Decision::Warn(Code::NotEnabled, message)
+        }
+        Some(_) | None => Decision::Leave,
+    }
+}
+
+/// A defined or used name, defined as `kinds` in the project.
+fn decide_name(
+    capture: Capture,
+    name: &str,
+    kinds: &BTreeSet<Kind>,
+    rule: &Rule,
+    config: &Config,
+) -> Decision {
+    if kinds.is_empty() {
+        let what = if capture == Capture::Class {
+            "in any stylesheet"
+        } else {
+            "in the project"
+        };
+        return Decision::Warn(
+            Code::External,
+            format!("\"{name}\" is not defined {what}; not renamed"),
+        );
+    }
+    if kinds.is_subset(&rule.kinds) {
+        return kinds
+            .first()
+            .map_or(Decision::Leave, |&kind| Decision::Rename(kind));
+    }
+    if !kinds.is_disjoint(&rule.kinds) {
+        let on = kinds_list(kinds.intersection(&rule.kinds));
+        let message = format!(
+            "\"{name}\" is defined as {}; only {on} enabled; not renamed",
+            kinds_list(kinds)
+        );
+        return Decision::Warn(Code::Ambiguous, message);
+    }
+    if renamed_somewhere(config, kinds) {
+        let message = format!(
+            "\"{name}\" is renamed where {} is enabled, but not here; not renamed",
+            kinds_list(kinds)
+        );
+        Decision::Warn(Code::NotEnabled, message)
+    } else {
+        Decision::Leave
     }
 }
 

@@ -30,10 +30,12 @@ rust-toolchain.toml        pinned toolchain
 crates/                    one crate per responsibility; each lib root is named after its crate
   words/                   words.rs: word segmentation and case-preserving rendering (no parsing)
   config/                  config.rs: lexmorph.toml model and Kind, parsed and validated once
+    default.toml           every default a config may override: excludes, languages, limits
+    src/languages.rs       which language a file is in, from [languages.<name>]
   grammars/                grammars.rs + build.rs: vendored C grammars; the ONLY crate with unsafe
   scan/                    files → occurrences
     src/scan.rs            File, Project, Occurrence, Capture, Problem; scan::project
-    src/language.rs        LANGS table; Language wraps &'static Spec
+    src/language.rs        LANGS table (name, grammar, query); Language wraps &'static Spec
     src/walk.rs capture.rs walking the tree; query captures and embedded regions
     queries/*.scm          one tree-sitter query per language (§8)
   plan/                    occurrences → changes
@@ -68,7 +70,11 @@ plugin/                    Claude Code plugin with the config-writing skill
 - **Never edit the version by hand.** The release workflow's tag is its only source: it writes it
   into `Cargo.toml`, `Cargo.lock` and `plugin/.claude-plugin/plugin.json` and commits that to `main`.
 - New subcommand: a `Command` variant in `cli.rs`, a module in `commands/`, logic in `plan`.
-- New language: a `LANGS` row in `crates/scan/src/language.rs` (bump the array length), a query in
+- **Defaults are data, not code.** A value a user could reasonably want different (an exclude, a
+  file extension, a limit, a default for a config key) goes in `crates/config/default.toml`, which
+  every `lexmorph.toml` builds on. Code keeps only facts about the code (capture priority, sigils).
+- New language: a `LANGS` row in `crates/scan/src/language.rs` (bump the array length), its
+  `[languages.<name>]` table in `crates/config/default.toml`, a query in
   `crates/scan/queries/`, and a fixture under `crates/lexmorph/tests/fixtures/` with a round-trip test.
 
 ---
@@ -216,6 +222,9 @@ applicable `restriction` lints and strict rustc lints, **all at `deny`**. Plain 
 - Never weaken the workspace policy to pass the gate. The only workspace-level `allow`s are lints
   that contradict another kept lint or a guideline, each with a comment.
 - `cargo::unused_dependencies` is denied: remove a crate as soon as nothing uses it.
+- **Keep functions small and flat.** `cognitive_complexity` (threshold 7) and `excessive_nesting`
+  (4) are denied, thresholds in `clippy.toml`. Split a function that trips them into named
+  helpers; turn a run of assertions into a table of cases. Never raise a threshold to pass.
 
 Run before every commit; all must pass:
 

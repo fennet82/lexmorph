@@ -110,6 +110,9 @@ pedantic = { level = "deny", priority = -1 }
 perf = { level = "deny", priority = -1 }
 style = { level = "deny", priority = -1 }
 suspicious = { level = "deny", priority = -1 }
+# Keep functions small and flat; thresholds in clippy.toml.
+cognitive_complexity = "deny"
+excessive_nesting = "deny"
 # M-STATIC-VERIFICATION
 allow_attributes_without_reason = "deny"
 as_pointer_underscore = "deny"

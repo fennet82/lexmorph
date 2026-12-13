@@ -1,0 +1,156 @@
+# The defaults every lexmorph.toml builds on. A config may set any key here: a single value
+# replaces the default, `exclude` adds globs, and `[languages.<name>]` adds file patterns.
+
+# Allow chained renames (a → b while b → c) and swaps; off, they are refused.
+allow_chains = false
+# How a word matches when a `[files."glob"]` table does not say: whole segments only.
+match = "segment"
+# Code inside code (a <script> in HTML in Markdown) is parsed at most this many levels deep.
+max_injection_depth = 3
+
+# Never walked, whatever the globs say: version control, lockfiles, generated bundles and
+# third-party trees.
+exclude = [
+    "**/.git",
+    "**/package-lock.json",
+    "**/yarn.lock",
+    "**/pnpm-lock.yaml",
+    "**/Cargo.lock",
+    "**/go.sum",
+    "**/poetry.lock",
+    "**/Pipfile.lock",
+    "**/Gemfile.lock",
+    "**/composer.lock",
+    "**/*.lock",
+    "**/*.min.js",
+    "**/*.min.css",
+    "**/*.map",
+    "**/node_modules",
+    "**/vendor",
+]
+
+# How each language's files are recognized: by exact file name, then file-name prefix, then
+# extension. `contract` names what a rename there changes outside the repository; every
+# rename in such a file says so.
+
+[languages.typescript]
+extensions = ["ts", "mts", "cts"]
+
+[languages.tsx]
+extensions = ["tsx"]
+
+[languages.javascript]
+extensions = ["js", "jsx", "mjs", "cjs"]
+
+[languages.go]
+extensions = ["go"]
+
+[languages.rust]
+extensions = ["rs"]
+
+[languages.java]
+extensions = ["java"]
+
+[languages.csharp]
+extensions = ["cs"]
+
+[languages.python]
+extensions = ["py"]
+
+[languages.yaml]
+extensions = ["yml", "yaml"]
+
+[languages.json]
+extensions = ["json", "jsonc"]
+
+[languages.toml]
+extensions = ["toml"]
+
+[languages.ini]
+extensions = ["ini", "cfg"]
+
+[languages.xml]
+extensions = ["xml", "csproj", "props", "targets", "svg", "xaml"]
+
+[languages.dotenv]
+files = [".env"]
+prefixes = [".env."]
+
+[languages.markdown]
+extensions = ["md", "markdown"]
+
+[languages.c]
+extensions = ["c"]
+
+[languages.cpp]
+extensions = ["cc", "cpp", "cxx", "hpp", "hh", "hxx", "h"]
+
+[languages.kotlin]
+extensions = ["kt", "kts"]
+
+[languages.swift]
+extensions = ["swift"]
+
+[languages.php]
+extensions = ["php"]
+
+[languages.ruby]
+extensions = ["rb", "rake"]
+files = ["Gemfile", "Rakefile"]
+
+[languages.bash]
+extensions = ["sh", "bash", "zsh"]
+
+[languages.hcl]
+extensions = ["tf", "tfvars", "hcl"]
+contract = "infrastructure state"
+
+[languages.scala]
+extensions = ["scala", "sc"]
+
+[languages.dart]
+extensions = ["dart"]
+
+[languages.lua]
+extensions = ["lua"]
+
+[languages.elixir]
+extensions = ["ex", "exs"]
+
+[languages.html]
+extensions = ["html", "htm"]
+
+[languages.vue]
+extensions = ["vue"]
+
+[languages.svelte]
+extensions = ["svelte"]
+
+[languages.astro]
+extensions = ["astro"]
+
+[languages.css]
+extensions = ["css"]
+
+[languages.scss]
+extensions = ["scss"]
+
+[languages.less]
+extensions = ["less"]
+
+[languages.sql]
+extensions = ["sql"]
+contract = "database schema"
+
+[languages.graphql]
+extensions = ["graphql", "gql"]
+contract = "API"
+
+[languages.protobuf]
+extensions = ["proto"]
+contract = "wire"
+
+[languages.dockerfile]
+extensions = ["dockerfile"]
+files = ["Dockerfile"]
+prefixes = ["Dockerfile."]

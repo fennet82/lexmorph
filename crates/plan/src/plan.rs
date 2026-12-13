@@ -14,7 +14,6 @@ use crate::decide::{Decision, Table, decide};
 use crate::finding::{Code, Finding, Severity};
 use config::{Config, Kind, Rule};
 use rayon::prelude::*;
-use scan::language::Language;
 use scan::{Capture, File, Occurrence, Problem, Project};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -76,20 +75,9 @@ struct Shared<'a> {
 #[must_use]
 pub fn build(project: &Project, config: &Config) -> Plan {
     let (files, folders, rename_findings) = paths::plan_renames(project, config);
-    let mut table = Table::default();
-    for scan in &project.scans {
-        for occurrence in &scan.occurrences {
-            if let (Capture::Def(kind), Some(name)) = (
-                occurrence.capture,
-                scan.source.get(occurrence.range.clone()),
-            ) {
-                table.entry(name).or_default().insert(kind);
-            }
-        }
-    }
     let shared = Shared {
         config,
-        table,
+        table: definitions(project),
         files: &files,
         folders: &folders,
     };
@@ -108,11 +96,7 @@ pub fn build(project: &Project, config: &Config) -> Plan {
         plan.findings.extend(file_plan.findings);
     }
     for (old, new) in &files {
-        let what = Language::from_path(old).and_then(|language| language.spec().contract);
-        if let Some(what) = what.filter(|_| old.file_name() != new.file_name()) {
-            let message = format!("renaming this file changes the {what} contract");
-            warn(&mut plan, old, (0, 0), Code::Contract, message);
-        }
+        contract_rename(&mut plan, config, old, new);
     }
     for edits in plan.edits.values_mut() {
         edits.sort_by_key(|edit| edit.range.start);
@@ -124,6 +108,37 @@ pub fn build(project: &Project, config: &Config) -> Plan {
         files,
         folders,
         ..plan
+    }
+}
+
+/// Every defined name in the project and the kinds it is defined as.
+fn definitions(project: &Project) -> Table<'_> {
+    let mut table = Table::default();
+    let definitions = project.scans.iter().flat_map(|scan| {
+        scan.occurrences
+            .iter()
+            .filter_map(|occurrence| match occurrence.capture {
+                Capture::Def(kind) => Some((scan.source.get(occurrence.range.clone())?, kind)),
+                Capture::Name
+                | Capture::Class
+                | Capture::Text(_)
+                | Capture::Import
+                | Capture::Include
+                | Capture::Skip => None,
+            })
+    });
+    for (name, kind) in definitions {
+        table.entry(name).or_default().insert(kind);
+    }
+    table
+}
+
+/// Warns when moving `old` to `new` renames a file of a contract language.
+fn contract_rename(plan: &mut Plan, config: &Config, old: &Path, new: &Path) {
+    let what = config::languages::contract(&config.languages, old);
+    if let Some(what) = what.filter(|_| old.file_name() != new.file_name()) {
+        let message = format!("renaming this file changes the {what} contract");
+        warn(plan, old, (0, 0), Code::Contract, message);
     }
 }
 
@@ -174,9 +189,7 @@ fn plan_file(scan: &File, shared: &Shared<'_>) -> Plan {
         plan_occurrence(&mut plan, scan, occurrence, rule, shared);
     }
     // renames in contract languages change something outside the repo
-    if let Some(what) =
-        Language::from_path(&scan.relative_path).and_then(|language| language.spec().contract)
-    {
+    if let Some(what) = config::languages::contract(&shared.config.languages, &scan.relative_path) {
         let edits = plan
             .edits
             .get(&scan.relative_path)

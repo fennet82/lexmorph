@@ -256,47 +256,61 @@ pub fn rewrite_specifier(
             }
             name => {
                 current.push(name);
-                let exact = folders
-                    .get(&current)
-                    .or_else(|| files.get(&current))
-                    .and_then(|renamed| renamed.file_name())
-                    .map(|renamed| renamed.to_string_lossy().into_owned());
-                // `./bla.service` → bla.service.ts; `./bla.js` → bla.ts (ESM-style extension)
-                let by_stem = || {
-                    let want = Path::new(name);
-                    files
-                        .iter()
-                        .filter(|(old, _)| old.parent() == current.parent())
-                        .find_map(|(old, new)| {
-                            let (old_stem, new_stem) =
-                                (old.file_stem()?.to_str()?, new.file_stem()?.to_str()?);
-                            if name == old_stem {
-                                Some(new_stem.to_owned())
-                            } else if want.file_stem()?.to_str()? == old_stem {
-                                Some(format!("{new_stem}.{}", want.extension()?.to_str()?))
-                            } else {
-                                None
-                            }
-                        })
-                };
-                let new = exact.or_else(|| {
-                    if index + 1 == parts.len() {
-                        by_stem()
-                    } else {
-                        None
-                    }
-                });
-                match new {
+                let is_last = index + 1 == parts.len();
+                match renamed_component(&current, name, is_last, files, folders) {
                     Some(renamed) if renamed != name => {
                         changed = true;
                         out.push(renamed);
                     }
-                    _ => out.push(name.to_owned()),
+                    Some(_) | None => out.push(name.to_owned()),
                 }
             }
         }
     }
     changed.then(|| out.join("/"))
+}
+
+/// The new name of the specifier component `name`, now resolved to `current`, if it moves.
+fn renamed_component(
+    current: &Path,
+    name: &str,
+    is_last: bool,
+    files: &BTreeMap<PathBuf, PathBuf>,
+    folders: &BTreeMap<PathBuf, PathBuf>,
+) -> Option<String> {
+    let exact = folders
+        .get(current)
+        .or_else(|| files.get(current))
+        .and_then(|renamed| renamed.file_name())
+        .map(|renamed| renamed.to_string_lossy().into_owned());
+    // only the last component may leave out or swap the file's extension
+    exact.or_else(|| {
+        is_last
+            .then(|| renamed_by_stem(current, name, files))
+            .flatten()
+    })
+}
+
+/// A renamed file matched by stem: `./bla.service` → bla.service.ts, `./bla.js` → bla.ts (ESM).
+fn renamed_by_stem(
+    current: &Path,
+    name: &str,
+    files: &BTreeMap<PathBuf, PathBuf>,
+) -> Option<String> {
+    let want = Path::new(name);
+    files
+        .iter()
+        .filter(|(old, _)| old.parent() == current.parent())
+        .find_map(|(old, new)| {
+            let (old_stem, new_stem) = (old.file_stem()?.to_str()?, new.file_stem()?.to_str()?);
+            if name == old_stem {
+                Some(new_stem.to_owned())
+            } else if want.file_stem()?.to_str()? == old_stem {
+                Some(format!("{new_stem}.{}", want.extension()?.to_str()?))
+            } else {
+                None
+            }
+        })
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@ use crate::io::{Output, report};
 use config::Config;
 use plan::finding::{Code, Finding, Severity};
 use plan::{apply, collisions};
+use std::path::Path;
 
 /// `run` renames to the `to` words; `lint` reports what still uses the `from` words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,11 +23,11 @@ pub enum Mode {
 ///
 /// [`Error::Config`] for a bad config; [`Error::Io`] when files or output cannot be written.
 pub fn run(common: &Common, mode: Mode, write: bool, io: &mut Output<'_>) -> Result<Status, Error> {
-    let cfg_path = common
+    let config_path = common
         .config
         .clone()
         .unwrap_or_else(|| common.path.join("lexmorph.toml"));
-    let mut config = Config::load(&cfg_path).map_err(Error::Config)?;
+    let mut config = Config::load(&config_path).map_err(Error::Config)?;
     if common.reverse {
         config = config.reversed();
     }
@@ -34,18 +35,10 @@ pub fn run(common: &Common, mode: Mode, write: bool, io: &mut Output<'_>) -> Res
     let plan = plan::build(&project, &config);
 
     let mut findings = plan.findings.clone();
-    let cfg_rel = cfg_path.strip_prefix(&common.path).unwrap_or(&cfg_path);
-    findings.extend(config.chains.iter().map(|chain| Finding {
-        path: cfg_rel.to_path_buf(),
-        line: 0,
-        column: 0,
-        severity: Severity::Warning,
-        code: Code::Chain,
-        message: format!(
-            "chained rename {chain}: each word is renamed once, in one pass; `lint` will report \
-             the new names as leftovers"
-        ),
-    }));
+    let config_relative = config_path
+        .strip_prefix(&common.path)
+        .unwrap_or(&config_path);
+    findings.extend(chain_findings(&config, config_relative));
     match mode {
         // no collision scan: after forward, the target word is everywhere by design
         Mode::Lint => findings.extend(collisions::lint_findings(&project, &plan)),
@@ -67,25 +60,61 @@ pub fn run(common: &Common, mode: Mode, write: bool, io: &mut Output<'_>) -> Res
     } else {
         Vec::new()
     };
-    match common.format {
-        Format::Json => writeln!(io.stdout, "{}", report::json(&plan, &findings, &verify)?)?,
-        Format::Pretty => {
-            let preview = mode == Mode::Run && !write;
-            report::pretty(io.stdout, &project, &plan, &findings, preview, io.color)?;
-            for verified in &verify {
-                let label = if verified.ok {
-                    "verify ok:"
-                } else {
-                    "verify failed:"
-                };
-                writeln!(io.stdout, "{label} {}", verified.command)?;
-            }
-        }
-    }
+    let preview = mode == Mode::Run && !write;
+    report_run(
+        common.format,
+        io,
+        &project,
+        &plan,
+        &findings,
+        &verify,
+        preview,
+    )?;
     let failed = has_errors || verify.iter().any(|verified| !verified.ok);
     Ok(if failed {
         Status::Problems
     } else {
         Status::Clean
     })
+}
+
+/// A warning on the config for each chain or swap `allow_chains` let through.
+fn chain_findings<'a>(config: &'a Config, path: &'a Path) -> impl Iterator<Item = Finding> + 'a {
+    config.chains.iter().map(move |chain| Finding {
+        path: path.to_path_buf(),
+        line: 0,
+        column: 0,
+        severity: Severity::Warning,
+        code: Code::Chain,
+        message: format!(
+            "chained rename {chain}: each word is renamed once, in one pass; `lint` will report \
+             the new names as leftovers"
+        ),
+    })
+}
+
+/// Writes the run's report, then the verify results, in `format`.
+fn report_run(
+    format: Format,
+    io: &mut Output<'_>,
+    project: &scan::Project,
+    plan: &plan::Plan,
+    findings: &[Finding],
+    verify: &[apply::Verified],
+    preview: bool,
+) -> Result<(), Error> {
+    if format == Format::Json {
+        writeln!(io.stdout, "{}", report::json(plan, findings, verify)?)?;
+        return Ok(());
+    }
+    report::pretty(io.stdout, project, plan, findings, preview, io.color)?;
+    for verified in verify {
+        let label = if verified.ok {
+            "verify ok:"
+        } else {
+            "verify failed:"
+        };
+        writeln!(io.stdout, "{label} {}", verified.command)?;
+    }
+    Ok(())
 }

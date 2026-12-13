@@ -29,6 +29,21 @@ fn staged(path: &Path) -> PathBuf {
 /// Fails when a staged copy cannot be written (after removing the copies already written), or
 /// when a staged file cannot be moved into place; moves done before that stay.
 pub fn write(project: &Project, plan: &Plan) -> std::io::Result<()> {
+    let written = stage_edits(project, plan)?;
+    // ponytail: a rename that fails here leaves earlier ones done; a journal could roll back
+    for target in &written {
+        fs::rename(staged(target), target)?;
+    }
+    move_files(&project.root, plan)?;
+    // deepest first; a dir that still holds files (out of scope or ignored) stays
+    for old in plan.folders.keys().rev() {
+        remove_if_empty(&project.root.join(old))?;
+    }
+    Ok(())
+}
+
+/// Writes every edited file to its staged copy; on failure removes the copies already written.
+fn stage_edits(project: &Project, plan: &Plan) -> std::io::Result<Vec<PathBuf>> {
     let mut written: Vec<PathBuf> = Vec::with_capacity(plan.edits.len());
     for (path, edits) in &plan.edits {
         let Some(scan) = project.scan(path) else {
@@ -44,36 +59,38 @@ pub fn write(project: &Project, plan: &Plan) -> std::io::Result<()> {
         }
         written.push(target);
     }
-    // ponytail: a rename that fails here leaves earlier ones done; a journal could roll back
-    for target in &written {
-        fs::rename(staged(target), target)?;
-    }
+    Ok(written)
+}
+
+/// Moves renamed files out of the way first, then into place, so swaps never overwrite.
+fn move_files(root: &Path, plan: &Plan) -> std::io::Result<()> {
     for old in plan.files.keys() {
-        let from = project.root.join(old);
+        let from = root.join(old);
         fs::rename(&from, staged(&from))?;
     }
     for (old, new) in &plan.files {
-        let to = project.root.join(new);
+        let to = root.join(new);
         if let Some(parent) = to.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::rename(staged(&project.root.join(old)), to)?;
-    }
-    // deepest first; a dir that still holds files (out of scope or ignored) stays
-    for old in plan.folders.keys().rev() {
-        match fs::remove_dir(project.root.join(old)) {
-            Err(error)
-                if !matches!(
-                    error.kind(),
-                    std::io::ErrorKind::DirectoryNotEmpty | std::io::ErrorKind::NotFound
-                ) =>
-            {
-                return Err(error);
-            }
-            Ok(()) | Err(_) => {}
-        }
+        fs::rename(staged(&root.join(old)), to)?;
     }
     Ok(())
+}
+
+/// Removes `dir` if it is empty; one that still holds files, or is gone already, is fine.
+fn remove_if_empty(dir: &Path) -> std::io::Result<()> {
+    match fs::remove_dir(dir) {
+        Err(error)
+            if !matches!(
+                error.kind(),
+                std::io::ErrorKind::DirectoryNotEmpty | std::io::ErrorKind::NotFound
+            ) =>
+        {
+            Err(error)
+        }
+        Ok(()) | Err(_) => Ok(()),
+    }
 }
 
 /// The outcome of one `verify` command.

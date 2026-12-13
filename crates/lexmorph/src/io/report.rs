@@ -5,6 +5,7 @@ use plan::apply::Verified;
 use plan::finding::{Finding, Severity};
 use plan::{Plan, apply_edits};
 use scan::Project;
+use std::collections::BTreeSet;
 use std::io::Write;
 
 /// Writes the eslint-style report (and the diff, when `diff`) to `out`.
@@ -169,65 +170,90 @@ pub fn json(plan: &Plan, findings: &[Finding], verify: &[Verified]) -> serde_jso
     serde_json::to_string(&out)
 }
 
+/// One row of `lexmorph languages`.
+#[derive(serde::Serialize)]
+struct LanguageRow<'a> {
+    /// The language's name.
+    name: &'a str,
+    /// File extensions, without the dot.
+    extensions: &'a [String],
+    /// Exact file names, and prefixes as `prefix*`.
+    files: Vec<String>,
+    /// The kinds its query can produce.
+    kinds: Vec<&'static str>,
+    /// What a rename there changes outside the repository.
+    contract: Option<&'a str>,
+    /// Languages it embeds.
+    injects: BTreeSet<&'static str>,
+}
+
 /// Writes the supported languages to `out`, for people or (`json`) for tooling.
 ///
 /// # Errors
 ///
 /// Fails when `out` cannot be written to.
-pub fn languages(out: &mut dyn Write, json: bool) -> Result<(), crate::error::Error> {
+pub fn languages(
+    out: &mut dyn Write,
+    languages: &config::languages::Languages,
+    json: bool,
+) -> Result<(), crate::error::Error> {
     use scan::language::{Language, injects, kinds};
-    let rows: Vec<_> = Language::all()
-        .map(|language| {
-            let spec = language.spec();
-            let files: Vec<String> = spec
+    let rows: Vec<LanguageRow<'_>> = Language::all()
+        .filter_map(|language| {
+            let name = language.spec().name;
+            let patterns = languages.get(name)?;
+            let files = patterns
                 .files
                 .iter()
-                .map(ToString::to_string)
-                .chain(spec.prefixes.iter().map(|prefix| format!("{prefix}*")))
+                .cloned()
+                .chain(patterns.prefixes.iter().map(|prefix| format!("{prefix}*")))
                 .collect();
-            let kinds: Vec<&str> = kinds(language)
-                .into_iter()
-                .map(config::Kind::as_str)
-                .collect();
-            (spec, files, kinds, injects(language))
+            Some(LanguageRow {
+                name,
+                extensions: &patterns.extensions,
+                files,
+                kinds: kinds(language)
+                    .into_iter()
+                    .map(config::Kind::as_str)
+                    .collect(),
+                contract: patterns.contract.as_deref(),
+                injects: injects(language),
+            })
         })
         .collect();
     if json {
-        let json_rows: Vec<_> = rows
-            .iter()
-            .map(|(spec, files, kinds, injects)| {
-                serde_json::json!({ "name": spec.name, "extensions": spec.extensions, "files": files, "kinds": kinds, "contract": spec.contract, "injects": injects })
-            })
-            .collect();
-        serde_json::to_writer_pretty(&mut *out, &json_rows)?;
+        serde_json::to_writer_pretty(&mut *out, &rows)?;
         writeln!(out)?;
         return Ok(());
     }
-    for (spec, files, kinds, injects) in rows {
-        let extensions: Vec<String> = spec
-            .extensions
-            .iter()
-            .map(|extension| format!(".{extension}"))
-            .chain(files)
-            .collect();
-        let contract = spec
-            .contract
-            .map_or_default(|contract| format!("  [contract: {contract}]"));
-        let injects = if injects.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "  [embeds: {}]",
-                injects.into_iter().collect::<Vec<_>>().join(", ")
-            )
-        };
-        writeln!(
-            out,
-            "{:<12} {:<40} {}{contract}{injects}",
-            spec.name,
-            extensions.join(" "),
-            kinds.join(" ")
-        )?;
+    for row in rows {
+        write_language(out, row)?;
     }
     Ok(())
+}
+
+/// Writes one language as a line of the `languages` table.
+fn write_language(out: &mut dyn Write, row: LanguageRow<'_>) -> std::io::Result<()> {
+    let patterns: Vec<String> = row
+        .extensions
+        .iter()
+        .map(|extension| format!(".{extension}"))
+        .chain(row.files)
+        .collect();
+    let contract = row
+        .contract
+        .map_or_default(|contract| format!("  [contract: {contract}]"));
+    let injects = if row.injects.is_empty() {
+        String::new()
+    } else {
+        let names: Vec<&str> = row.injects.into_iter().collect();
+        format!("  [embeds: {}]", names.join(", "))
+    };
+    writeln!(
+        out,
+        "{:<12} {:<40} {}{contract}{injects}",
+        row.name,
+        patterns.join(" "),
+        row.kinds.join(" ")
+    )
 }

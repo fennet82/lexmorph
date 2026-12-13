@@ -23,8 +23,7 @@ pub fn walk(root: &Path, config: &Config) -> Vec<(PathBuf, Option<usize>)> {
                     .path()
                     .strip_prefix(&root)
                     .unwrap_or_else(|_| entry.path());
-                entry.file_name() != ".git"
-                    && (relative_path.as_os_str().is_empty() || !exclude.is_match(relative_path))
+                relative_path.as_os_str().is_empty() || !exclude.is_match(relative_path)
             }
         })
         .build()

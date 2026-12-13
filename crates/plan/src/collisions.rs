@@ -71,21 +71,7 @@ pub fn collisions(project: &Project, config: &Config, plan: &Plan) -> Vec<Findin
                 .filter(|occurrence| is_identifier(occurrence.capture))
                 .filter_map(move |occurrence| {
                     let inside = edits_in(scan, &occurrence.range);
-                    (!inside.is_empty()).then(|| {
-                        let mut text = scan
-                            .source
-                            .get(occurrence.range.clone())
-                            .unwrap_or_default()
-                            .to_owned();
-                        for edit in inside.iter().rev() {
-                            text.replace_range(
-                                edit.range.start - occurrence.range.start
-                                    ..edit.range.end - occurrence.range.start,
-                                &edit.new,
-                            );
-                        }
-                        text
-                    })
+                    (!inside.is_empty()).then(|| after_edits(scan, &occurrence.range, inside))
                 })
         })
         .collect();
@@ -186,6 +172,22 @@ pub fn lint_findings(project: &Project, plan: &Plan) -> Vec<Finding> {
         });
     }
     out
+}
+
+/// The text at `range` once `inside`, the edits within it in order, are applied.
+fn after_edits(scan: &scan::File, range: &Range<usize>, inside: &[Edit]) -> String {
+    let mut text = scan
+        .source
+        .get(range.clone())
+        .unwrap_or_default()
+        .to_owned();
+    for edit in inside.iter().rev() {
+        text.replace_range(
+            edit.range.start - range.start..edit.range.end - range.start,
+            &edit.new,
+        );
+    }
+    text
 }
 
 #[cfg(test)]

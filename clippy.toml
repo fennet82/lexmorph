@@ -4,3 +4,6 @@ allow-indexing-slicing-in-tests = true
 allow-panic-in-tests = true
 # Zed style: full words for every name, `i` and `n` included.
 allowed-idents-below-min-chars = []
+# Keep functions small and flat (cognitive_complexity, excessive_nesting).
+cognitive-complexity-threshold = 7
+excessive-nesting-threshold = 4

@@ -145,7 +145,7 @@ kinds = ["selector", "variable", "function", "file"]
 | `words` | Required. `from`/`to` are ASCII letters and digits; spaces separate the words of a multi-word term. Each `from` appears once, and no two `from` words share a `to` (either would make `--reverse` impossible). A word on both sides is a chain or swap, refused unless `allow_chains` is set. |
 | `keep` | Exact tokens never renamed. This is how you accept a collision you meant. |
 | `allow_chains` | `true` allows chains (`bla` → `hello`, `hello` → `cat`) and swaps (`bla` ↔ `hello`). Each word is renamed once, in one pass, so `bla` becomes `hello`, never `cat`. Each chain is reported as a `chain` warning, because afterwards `lint` flags the new `hello` names as leftovers. Default `false`: the config is rejected. |
-| `exclude` | Extra globs to skip. These are always skipped: lockfiles, `*.min.js`, `*.min.css`, `*.map`, `node_modules/`, `vendor/`. `.gitignore` is respected too, even outside git. |
+| `exclude` | Extra globs to skip. They add to the defaults in [`crates/config/default.toml`](crates/config/default.toml): `.git/`, lockfiles, `*.min.js`, `*.min.css`, `*.map`, `node_modules/`, `vendor/`. `.gitignore` is respected too, even outside git. |
 | `files."<glob>"` | A rule. Files that match no rule are never read or renamed. |
 | `kinds` | What this rule may rename. See [Kinds](#kinds). |
 | `match` | `segment` (default) renames whole identifier segments: `getBlaById` yes; `tabla` is reported as `possible`. `substring` renames inside words too. |

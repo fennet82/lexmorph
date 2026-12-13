@@ -64,38 +64,40 @@ fn keep_path_not_renamed() {
 }
 #[test]
 fn specifiers() {
-    let files = map(&[
+    let folder = map(&[
         ("src/bla/bla.ts", "src/hello/hello.ts"),
         ("src/bla/index.ts", "src/hello/index.ts"),
     ]);
+    let dotted = map(&[("src/bla.service.ts", "src/hello.service.ts")]);
     let folders = map(&[("src/bla", "src/hello")]);
-    let main = Path::new("src/main.ts");
-    assert_eq!(
-        rewrite_specifier(main, "./bla/bla", &files, &folders).as_deref(),
-        Some("./hello/hello")
-    );
-    assert_eq!(
-        rewrite_specifier(main, "./bla/bla.js", &files, &folders).as_deref(),
-        Some("./hello/hello.js")
-    );
-    assert_eq!(
-        rewrite_specifier(main, "./bla", &files, &folders).as_deref(),
-        Some("./hello")
-    );
-    assert_eq!(
-        rewrite_specifier(Path::new("src/bla/x.ts"), "../main", &files, &folders),
-        None
-    );
-    assert_eq!(rewrite_specifier(main, "bla-lib", &files, &folders), None);
-    let files = map(&[("src/bla.service.ts", "src/hello.service.ts")]);
-    assert_eq!(
-        rewrite_specifier(main, "./bla.service", &files, &folders).as_deref(),
-        Some("./hello.service")
-    );
-    assert_eq!(
-        rewrite_specifier(main, "./bla.service.js", &files, &folders).as_deref(),
-        Some("./hello.service.js")
-    );
+    let cases = [
+        (&folder, "src/main.ts", "./bla/bla", Some("./hello/hello")),
+        (
+            &folder,
+            "src/main.ts",
+            "./bla/bla.js",
+            Some("./hello/hello.js"),
+        ),
+        (&folder, "src/main.ts", "./bla", Some("./hello")),
+        (&folder, "src/bla/x.ts", "../main", None),
+        (&folder, "src/main.ts", "bla-lib", None),
+        (
+            &dotted,
+            "src/main.ts",
+            "./bla.service",
+            Some("./hello.service"),
+        ),
+        (
+            &dotted,
+            "src/main.ts",
+            "./bla.service.js",
+            Some("./hello.service.js"),
+        ),
+    ];
+    for (files, from, specifier, expected) in cases {
+        let rewritten = rewrite_specifier(Path::new(from), specifier, files, &folders);
+        assert_eq!(rewritten.as_deref(), expected, "{specifier} from {from}");
+    }
 }
 #[test]
 fn folder_with_ignored_file_is_flagged() {
