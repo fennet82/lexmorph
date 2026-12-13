@@ -105,7 +105,8 @@ pub struct Finding {
     /// 1-based line; 0 for the whole file.
     pub line: usize,
     /// 1-based character column; 0 for the whole file.
-    pub col: usize,
+    #[serde(rename = "col")]
+    pub column: usize,
     /// Whether it blocks `--write`.
     pub severity: Severity,
     /// What it is about.

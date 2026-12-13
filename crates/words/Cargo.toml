@@ -1,0 +1,21 @@
+[package]
+name = "words"
+description = "Case-preserving word segmentation and replacement inside identifiers for lexmorph"
+readme = "../../README.md"
+keywords = ["rename", "identifier", "case"]
+categories = ["text-processing"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/words.rs"
+
+[dependencies]
+serde.workspace = true

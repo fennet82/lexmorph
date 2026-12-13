@@ -1,0 +1,355 @@
+//! Turns scans into a plan: the edits, the renames and the findings that explain what was left.
+
+#![forbid(unsafe_code)]
+
+pub mod apply;
+pub mod collisions;
+pub mod decide;
+pub mod finding;
+pub mod paths;
+#[cfg(test)]
+mod testkit;
+
+use crate::decide::{Decision, Table, decide};
+use crate::finding::{Code, Finding, Severity};
+use config::{Config, Kind, Rule};
+use rayon::prelude::*;
+use scan::language::Language;
+use scan::{Capture, File, Occurrence, Problem, Project};
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use words::{HitKind, find, token};
+
+/// One text replacement in a file.
+#[derive(Clone, Debug, Serialize)]
+pub struct Edit {
+    /// Byte range of the replaced text.
+    pub range: Range<usize>,
+    /// The text being replaced.
+    pub old: String,
+    /// The replacement.
+    pub new: String,
+    /// What was renamed.
+    pub kind: Kind,
+}
+
+/// Everything a run would change, and the findings explaining what it would not.
+#[derive(Debug, Default, Serialize)]
+pub struct Plan {
+    /// Edits per file, sorted by position.
+    pub edits: BTreeMap<PathBuf, Vec<Edit>>,
+    /// File renames, old → new path.
+    pub files: BTreeMap<PathBuf, PathBuf>,
+    /// Folder renames, old → new path.
+    pub folders: BTreeMap<PathBuf, PathBuf>,
+    /// Findings, sorted by path and position.
+    pub findings: Vec<Finding>,
+}
+
+/// Returns `source` with `edits` applied (edits must not overlap).
+#[must_use]
+pub fn apply_edits(source: &str, edits: &[Edit]) -> String {
+    let mut sorted: Vec<&Edit> = edits.iter().collect();
+    sorted.sort_by_key(|edit| std::cmp::Reverse(edit.range.start));
+    let mut out = source.to_owned();
+    for edit in sorted {
+        out.replace_range(edit.range.clone(), &edit.new);
+    }
+    out
+}
+
+/// What every file's plan needs from the whole project.
+struct Shared<'a> {
+    /// The config.
+    config: &'a Config,
+    /// Every defined name and its kinds.
+    table: Table<'a>,
+    /// Planned file renames.
+    files: &'a BTreeMap<PathBuf, PathBuf>,
+    /// Planned folder renames.
+    folders: &'a BTreeMap<PathBuf, PathBuf>,
+}
+
+/// Plans the rename for a scanned project.
+#[must_use]
+pub fn build(project: &Project, config: &Config) -> Plan {
+    let (files, folders, rename_findings) = paths::plan_renames(project, config);
+    let mut table = Table::default();
+    for scan in &project.scans {
+        for occurrence in &scan.occurrences {
+            if let (Capture::Def(kind), Some(name)) = (
+                occurrence.capture,
+                scan.source.get(occurrence.range.clone()),
+            ) {
+                table.entry(name).or_default().insert(kind);
+            }
+        }
+    }
+    let shared = Shared {
+        config,
+        table,
+        files: &files,
+        folders: &folders,
+    };
+    // files are independent once the name table exists
+    let per_file: Vec<Plan> = project
+        .scans
+        .par_iter()
+        .map(|scan| plan_file(scan, &shared))
+        .collect();
+    let mut plan = Plan {
+        findings: rename_findings,
+        ..Plan::default()
+    };
+    for file_plan in per_file {
+        plan.edits.extend(file_plan.edits);
+        plan.findings.extend(file_plan.findings);
+    }
+    for (old, new) in &files {
+        let what = Language::from_path(old).and_then(|language| language.spec().contract);
+        if let Some(what) = what.filter(|_| old.file_name() != new.file_name()) {
+            let message = format!("renaming this file changes the {what} contract");
+            warn(&mut plan, old, (0, 0), Code::Contract, message);
+        }
+    }
+    for edits in plan.edits.values_mut() {
+        edits.sort_by_key(|edit| edit.range.start);
+    }
+    plan.findings.sort_by(|left, right| {
+        (&left.path, left.line, left.column).cmp(&(&right.path, right.line, right.column))
+    });
+    Plan {
+        files,
+        folders,
+        ..plan
+    }
+}
+
+/// Records a warning at `(line, column)`.
+fn warn(plan: &mut Plan, path: &Path, (line, column): (usize, usize), code: Code, message: String) {
+    let severity = Severity::Warning;
+    plan.findings.push(Finding {
+        path: path.to_path_buf(),
+        line,
+        column,
+        severity,
+        code,
+        message,
+    });
+}
+
+/// Plans one file: its edits and the findings explaining what it leaves.
+fn plan_file(scan: &File, shared: &Shared<'_>) -> Plan {
+    let mut plan = Plan::default();
+    if let Some(problem) = &scan.problem {
+        let (code, message) = match problem {
+            Problem::Unreadable => (Code::Unreadable, "file could not be read; skipped".into()),
+            Problem::NotUtf8 => (Code::NotUtf8, "file is not UTF-8; skipped".into()),
+            Problem::ParseError => (Code::ParseError, "file has syntax errors; skipped".into()),
+            Problem::Grammar(why) => (
+                Code::Internal,
+                format!(
+                    "lexmorph could not load this language ({why}; a bug: please report); skipped"
+                ),
+            ),
+        };
+        warn(&mut plan, &scan.relative_path, (0, 0), code, message);
+    }
+    for &(at, language) in &scan.skipped {
+        let message = format!("embedded {language} has syntax errors; skipped");
+        warn(
+            &mut plan,
+            &scan.relative_path,
+            scan.line_column(at),
+            Code::ParseError,
+            message,
+        );
+    }
+    let Some(rule) = shared.config.rules.get(scan.rule) else {
+        return plan;
+    };
+    for occurrence in &scan.occurrences {
+        plan_occurrence(&mut plan, scan, occurrence, rule, shared);
+    }
+    // renames in contract languages change something outside the repo
+    if let Some(what) =
+        Language::from_path(&scan.relative_path).and_then(|language| language.spec().contract)
+    {
+        let edits = plan
+            .edits
+            .get(&scan.relative_path)
+            .cloned()
+            .unwrap_or_default();
+        for edit in edits
+            .iter()
+            .filter(|edit| !matches!(edit.kind, Kind::Comment | Kind::Text))
+        {
+            let message = format!("renaming \"{}\" changes the {what} contract", edit.old);
+            warn(
+                &mut plan,
+                &scan.relative_path,
+                scan.line_column(edit.range.start),
+                Code::Contract,
+                message,
+            );
+        }
+    }
+    plan
+}
+
+/// Plans one occurrence: edits for its renamed words, or a warning saying why not.
+fn plan_occurrence(
+    plan: &mut Plan,
+    scan: &File,
+    occurrence: &Occurrence,
+    rule: &Rule,
+    shared: &Shared<'_>,
+) {
+    let Some(snippet) = scan.source.get(occurrence.range.clone()) else {
+        return;
+    };
+    let relative = snippet.starts_with("./") || snippet.starts_with("../");
+    if (occurrence.capture == Capture::Import && relative) || occurrence.capture == Capture::Include
+    {
+        plan_path_reference(plan, scan, occurrence, snippet, rule, shared);
+        return;
+    }
+    let text = |range: Range<usize>| snippet.get(range).unwrap_or_default();
+    let hits: Vec<_> = find(snippet, &shared.config.pairs, rule.mode)
+        .into_iter()
+        .filter(|hit| {
+            !shared
+                .config
+                .keep
+                .contains(text(token(snippet, hit.range.clone())))
+        })
+        .collect();
+    let Some(first) = hits.first() else { return };
+    let renames = hits
+        .iter()
+        .any(|hit| matches!(hit.kind, HitKind::Rename(_)));
+    let kind = match decide(
+        occurrence.capture,
+        snippet,
+        text(first.range.clone()),
+        &shared.table,
+        rule,
+        shared.config,
+    ) {
+        Decision::Rename(renamed_kind) => renamed_kind,
+        Decision::Leave => return,
+        Decision::Warn(code, message) => {
+            if renames {
+                warn(
+                    plan,
+                    &scan.relative_path,
+                    scan.line_column(occurrence.range.start + first.range.start),
+                    code,
+                    message,
+                );
+            }
+            return;
+        }
+    };
+    for hit in hits {
+        let absolute =
+            occurrence.range.start + hit.range.start..occurrence.range.start + hit.range.end;
+        let old = text(hit.range.clone());
+        let at = scan.line_column(absolute.start);
+        match hit.kind {
+            HitKind::Rename(new) => {
+                let edit = Edit {
+                    range: absolute,
+                    old: old.to_owned(),
+                    new,
+                    kind,
+                };
+                plan.edits
+                    .entry(scan.relative_path.clone())
+                    .or_default()
+                    .push(edit);
+            }
+            HitKind::Possible => {
+                let token = text(token(snippet, hit.range.clone()));
+                let message = format!(
+                    "possible match \"{old}\" inside \"{token}\"; set match = \"substring\" to rename"
+                );
+                warn(plan, &scan.relative_path, at, Code::Possible, message);
+            }
+            HitKind::MixedCase => {
+                warn(
+                    plan,
+                    &scan.relative_path,
+                    at,
+                    Code::MixedCase,
+                    format!("\"{old}\" has mixed case; not renamed"),
+                );
+            }
+        }
+    }
+}
+
+/// Rewrites a relative import or include `snippet` whose target moves, or warns when it can't.
+fn plan_path_reference(
+    plan: &mut Plan,
+    scan: &File,
+    occurrence: &Occurrence,
+    snippet: &str,
+    rule: &Rule,
+    shared: &Shared<'_>,
+) {
+    let relative = snippet.starts_with("./") || snippet.starts_with("../");
+    // `#include "x.h"` is relative to the including file even without `./`
+    let specifier = if relative {
+        snippet.to_owned()
+    } else {
+        format!("./{snippet}")
+    };
+    let rewritten = paths::rewrite_specifier(
+        &scan.relative_path,
+        &specifier,
+        shared.files,
+        shared.folders,
+    )
+    .map(|rewritten_path| {
+        if relative {
+            rewritten_path
+        } else {
+            rewritten_path.trim_start_matches("./").to_owned()
+        }
+    });
+    if let Some(new) = rewritten {
+        let edit = Edit {
+            range: occurrence.range.clone(),
+            old: snippet.to_owned(),
+            new,
+            kind: Kind::File,
+        };
+        plan.edits
+            .entry(scan.relative_path.clone())
+            .or_default()
+            .push(edit);
+        return;
+    }
+    let hit = find(snippet, &shared.config.pairs, rule.mode)
+        .into_iter()
+        .find(|hit| matches!(hit.kind, HitKind::Rename(_)));
+    if let Some(hit) = hit {
+        let word = snippet.get(hit.range.clone()).unwrap_or(snippet);
+        let message = format!(
+            "relative import \"{snippet}\" contains \"{word}\" but its target is not renamed; not rewritten"
+        );
+        warn(
+            plan,
+            &scan.relative_path,
+            scan.line_column(occurrence.range.start + hit.range.start),
+            Code::Import,
+            message,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests;

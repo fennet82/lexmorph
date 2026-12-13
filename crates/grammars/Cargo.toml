@@ -1,5 +1,5 @@
 [package]
-name = "lexmorph-grammars"
+name = "grammars"
 description = "Tree-sitter grammars lexmorph vendors because no up-to-date crate exists"
 readme = "../../README.md"
 keywords = ["tree-sitter", "grammar", "parser"]
@@ -13,6 +13,9 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[lib]
+path = "src/grammars.rs"
 
 [dependencies]
 tree-sitter-language.workspace = true

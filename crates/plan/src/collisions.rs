@@ -1,0 +1,243 @@
+//! Refuses renames whose new name already exists, and the `lint` findings.
+
+use crate::finding::{Code, Finding, Severity};
+use crate::{Edit, Plan, build};
+use config::Config;
+use rayon::prelude::*;
+use scan::{Capture, Project};
+use std::ops::Range;
+use words::token;
+
+/// Errors for every rename whose result already exists in the project.
+#[must_use]
+pub fn collisions(project: &Project, config: &Config, plan: &Plan) -> Vec<Finding> {
+    let reversed_plan = build(project, &config.reversed());
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut push = |out: &mut Vec<Finding>, scan: &scan::File, at: usize| {
+        let (line, column) = scan.line_column(at);
+        if seen.insert((scan.relative_path.clone(), line, column)) {
+            let message = format!(
+                "\"{}\" already exists; add it to keep or rename it",
+                scan.source
+                    .get(token(&scan.source, at..at))
+                    .unwrap_or_default()
+            );
+            out.push(Finding {
+                path: scan.relative_path.clone(),
+                line,
+                column,
+                severity: Severity::Error,
+                code: Code::Collision,
+                message,
+            });
+        }
+    };
+    // plan.edits are sorted by start (see build)
+    let edits_in = |scan: &scan::File, range: &Range<usize>| -> &[Edit] {
+        let all = plan
+            .edits
+            .get(&scan.relative_path)
+            .map_or(&[][..], Vec::as_slice);
+        let from = all.partition_point(|edit| edit.range.start < range.start);
+        let rest = all.get(from..).unwrap_or_default();
+        let count = rest
+            .iter()
+            .take_while(|edit| edit.range.end <= range.end)
+            .count();
+        rest.get(..count).unwrap_or_default()
+    };
+    for (path, edits) in &reversed_plan.edits {
+        let Some(scan) = project.scan(path) else {
+            continue;
+        };
+        // a target word that is itself renamed away (a chain or swap) frees its name
+        for edit in edits
+            .iter()
+            .filter(|edit| edits_in(scan, &edit.range).is_empty())
+        {
+            push(&mut out, scan, edit.range.start);
+        }
+    }
+    let is_identifier =
+        |capture: Capture| matches!(capture, Capture::Def(_) | Capture::Name | Capture::Class);
+    // every identifier text forward would produce
+    let produced: std::collections::HashSet<String> = project
+        .scans
+        .par_iter()
+        .flat_map_iter(|scan| {
+            scan.occurrences
+                .iter()
+                .filter(|occurrence| is_identifier(occurrence.capture))
+                .filter_map(move |occurrence| {
+                    let inside = edits_in(scan, &occurrence.range);
+                    (!inside.is_empty()).then(|| {
+                        let mut text = scan
+                            .source
+                            .get(occurrence.range.clone())
+                            .unwrap_or_default()
+                            .to_owned();
+                        for edit in inside.iter().rev() {
+                            text.replace_range(
+                                edit.range.start - occurrence.range.start
+                                    ..edit.range.end - occurrence.range.start,
+                                &edit.new,
+                            );
+                        }
+                        text
+                    })
+                })
+        })
+        .collect();
+    // existing, untouched identifiers equal to one of them
+    let clashes: Vec<(&scan::File, usize)> = project
+        .scans
+        .par_iter()
+        .flat_map_iter(|scan| {
+            scan.occurrences
+                .iter()
+                .filter(|occurrence| is_identifier(occurrence.capture))
+                .filter(|occurrence| {
+                    let text = scan
+                        .source
+                        .get(occurrence.range.clone())
+                        .unwrap_or_default();
+                    produced.contains(text)
+                        && !config.keep.contains(text)
+                        && edits_in(scan, &occurrence.range).is_empty()
+                })
+                .map(move |occurrence| (scan, occurrence.range.start))
+        })
+        .collect();
+    for (scan, at) in clashes {
+        push(&mut out, scan, at);
+    }
+    out.extend(path_collisions(&reversed_plan, plan));
+    out
+}
+
+/// Errors for file and folder renames whose new path already exists and is not moved away.
+fn path_collisions(reversed_plan: &Plan, plan: &Plan) -> Vec<Finding> {
+    let mut out = Vec::new();
+    // files that only move with their folder are covered by the folder's finding
+    let own = reversed_plan
+        .files
+        .iter()
+        .filter(|(old_path, new_path)| old_path.file_name() != new_path.file_name())
+        .map(|(old_path, _)| old_path);
+    let moved_away = |old: &&std::path::PathBuf| {
+        plan.files.contains_key(*old) || plan.folders.contains_key(*old)
+    };
+    for old in own
+        .chain(reversed_plan.folders.keys())
+        .filter(|old| !moved_away(old))
+    {
+        let message = format!(
+            "\"{}\" already exists; add it to keep or rename it",
+            old.display()
+        );
+        out.push(Finding {
+            path: old.clone(),
+            line: 0,
+            column: 0,
+            severity: Severity::Error,
+            code: Code::Collision,
+            message,
+        });
+    }
+    out
+}
+
+/// Every planned change, reported as an error: what `lint` fails on.
+#[must_use]
+pub fn lint_findings(project: &Project, plan: &Plan) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for (path, edits) in &plan.edits {
+        let Some(scan) = project.scan(path) else {
+            continue;
+        };
+        for edit in edits {
+            let (line, column) = scan.line_column(edit.range.start);
+            let message = format!(
+                "\"{}\" → \"{}\" ({})",
+                edit.old,
+                edit.new,
+                edit.kind.as_str()
+            );
+            out.push(Finding {
+                path: path.clone(),
+                line,
+                column,
+                severity: Severity::Error,
+                code: Code::Rename,
+                message,
+            });
+        }
+    }
+    for (old, new) in plan.files.iter().chain(&plan.folders) {
+        let message = format!("rename to {}", new.display());
+        out.push(Finding {
+            path: old.clone(),
+            line: 0,
+            column: 0,
+            severity: Severity::Error,
+            code: Code::Rename,
+            message,
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::*;
+
+    #[test]
+    fn collision_detected() {
+        let (_dir, project, config, _) = plan_for(
+            &[("a.ts", "const hello = 1; const bla = 2;\n")],
+            r#"["variable"]"#,
+            "[]",
+        );
+        let plan = build(&project, &config);
+        let findings = collisions(&project, &config, &plan);
+        assert_eq!(
+            (
+                findings.len(),
+                findings[0].line,
+                findings[0].column,
+                findings[0].code.as_str(),
+                findings[0].severity
+            ),
+            (1, 1, 7, "collision", Severity::Error)
+        );
+    }
+    #[test]
+    fn collision_with_external_target() {
+        let source = "import { hello } from \"lib\";\nfunction bla() { return hello(); }\nbla();\n";
+        let (_dir, project, config, plan) = plan_for(
+            &[("a.ts", source)],
+            r#"["function","variable","parameter","type","field"]"#,
+            "[]",
+        );
+        assert!(
+            collisions(&project, &config, &plan)
+                .iter()
+                .any(|finding| finding.code == "collision")
+        );
+    }
+    #[test]
+    fn collision_with_disabled_kind_target() {
+        let (_dir, project, config, plan) = plan_for(
+            &[("a.ts", "const hello = 1;\nfunction bla() {}\nbla();\n")],
+            r#"["function"]"#,
+            "[]",
+        );
+        assert!(
+            collisions(&project, &config, &plan)
+                .iter()
+                .any(|finding| finding.code == "collision" && finding.line == 1)
+        );
+    }
+}

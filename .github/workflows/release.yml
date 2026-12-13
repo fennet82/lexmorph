@@ -46,11 +46,10 @@ jobs:
 
       - name: Set the version
         # The tag is the only source of the version: the workspace version, the
-        # grammars crate's version requirement, the plugin manifest and Cargo.lock.
+        # one every crate inherits, the plugin manifest and Cargo.lock.
         run: |
           version="${TAG#v}"
           sed -i "s/^version = \".*\"$/version = \"$version\"/" Cargo.toml
-          sed -i "s/^\(lexmorph-grammars = {.*version = \"\)[^\"]*\"/\1$version\"/" Cargo.toml
           jq --arg v "$version" '.version = $v' plugin/.claude-plugin/plugin.json > plugin.json.new
           mv plugin.json.new plugin/.claude-plugin/plugin.json
           cargo update --workspace

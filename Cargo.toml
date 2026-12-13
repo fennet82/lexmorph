@@ -11,6 +11,13 @@ repository = "https://github.com/fennet82/lexmorph"
 publish = false
 
 [workspace.dependencies]
+# the workspace's own crates
+config = { path = "crates/config" }
+grammars = { path = "crates/grammars" }
+plan = { path = "crates/plan" }
+scan = { path = "crates/scan" }
+words = { path = "crates/words" }
+# third-party
 anyhow = "1.0.105"
 assert_cmd = "2.2.2"
 cc = "1"
@@ -18,7 +25,6 @@ criterion = { version = "0.8.2", default-features = false }
 clap = { version = "4.6.10", features = ["derive", "env"] }
 globset = "0.4.22"
 ignore = "0.4.35"
-lexmorph-grammars = { path = "crates/lexmorph-grammars", version = "1.0.0" }
 owo-colors = "4.4.2"
 predicates = "3.1.4"
 rayon = "1.12.0"
@@ -152,7 +158,8 @@ wildcard_enum_match_arm = "deny"
 # docs on private items too
 missing_docs_in_private_items = "deny"
 # one module style: foo/mod.rs
-self_named_module_files = "deny"
+mod_module_files = "deny"
+min_ident_chars = "deny"
 # smaller, clearer code
 create_dir = "deny"
 filetype_is_file = "deny"

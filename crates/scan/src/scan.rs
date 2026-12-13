@@ -1,13 +1,18 @@
 //! Parses every file and records the occurrences of dictionary words with what each one is.
 
-use crate::config::{Config, Kind};
-use crate::core::capture;
+#![forbid(unsafe_code)]
+
+pub mod capture;
+pub mod language;
+pub mod walk;
+
+use config::{Config, Kind};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 /// What a query says a piece of text is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Cap {
+pub enum Capture {
     /// A definition of a name of this kind.
     Def(Kind),
     /// A use of a name; renamed when its definition is.
@@ -26,11 +31,11 @@ pub enum Cap {
 
 /// A captured piece of text that contains a dictionary word.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Occ {
+pub struct Occurrence {
     /// Byte range in the file.
     pub range: Range<usize>,
     /// What the text is.
-    pub cap: Cap,
+    pub capture: Capture,
 }
 
 /// Why a file in scope was skipped.
@@ -50,13 +55,13 @@ pub enum Problem {
 #[derive(Debug)]
 pub struct File {
     /// Project-relative path.
-    pub rel: PathBuf,
+    pub relative_path: PathBuf,
     /// Index of the config rule that covers it.
     pub rule: usize,
     /// The file's text (empty when it was skipped).
-    pub src: String,
+    pub source: String,
     /// Occurrences, sorted and non-overlapping.
-    pub occs: Vec<Occ>,
+    pub occurrences: Vec<Occurrence>,
     /// Why the file was skipped, if it was.
     pub problem: Option<Problem>,
     /// Embedded regions skipped for syntax errors: (offset, language name).
@@ -67,20 +72,27 @@ pub struct File {
 
 impl File {
     /// 1-based line and 1-based char column of a byte offset (line starts indexed once).
-    pub fn line_col(&self, offset: usize) -> (usize, usize) {
+    pub fn line_column(&self, offset: usize) -> (usize, usize) {
         let lines = self.lines.get_or_init(|| {
             std::iter::once(0)
-                .chain(self.src.match_indices('\n').map(|(i, _)| i + 1))
+                .chain(
+                    self.source
+                        .match_indices('\n')
+                        .map(|(offset, _)| offset + 1),
+                )
                 .collect()
         });
         let line = lines.partition_point(|&start| start <= offset);
         let start = line
             .checked_sub(1)
-            .and_then(|i| lines.get(i))
+            .and_then(|index| lines.get(index))
             .copied()
             .unwrap_or(0);
-        let col = self.src.get(start..offset).map_or(0, |t| t.chars().count());
-        (line, col + 1)
+        let column = self
+            .source
+            .get(start..offset)
+            .map_or(0, |prefix| prefix.chars().count());
+        (line, column + 1)
     }
 }
 
@@ -100,16 +112,19 @@ pub struct Project {
 impl Project {
     /// The scan of an in-scope file.
     #[must_use]
-    pub fn scan(&self, rel: &Path) -> Option<&File> {
-        self.index.get(rel).and_then(|&i| self.scans.get(i))
+    pub fn scan(&self, relative_path: &Path) -> Option<&File> {
+        self.index
+            .get(relative_path)
+            .and_then(|&index| self.scans.get(index))
     }
 }
 
 /// Every ASCII-lowercased word from both sides of every pair.
-fn all_words(cfg: &Config) -> Vec<String> {
-    cfg.pairs
+fn all_words(config: &Config) -> Vec<String> {
+    config
+        .pairs
         .iter()
-        .flat_map(|p| p.from.iter().chain(&p.to))
+        .flat_map(|pair| pair.from.iter().chain(&pair.to))
         .cloned()
         .collect()
 }
@@ -118,91 +133,96 @@ fn all_words(cfg: &Config) -> Vec<String> {
 fn scan_file(
     parser: &mut tree_sitter::Parser,
     root: &Path,
-    rel: &Path,
+    relative_path: &Path,
     rule: usize,
     words: &[String],
 ) -> File {
-    let mut fs = File {
-        rel: rel.to_path_buf(),
+    let mut scanned = File {
+        relative_path: relative_path.to_path_buf(),
         rule,
-        src: String::new(),
-        occs: Vec::new(),
+        source: String::new(),
+        occurrences: Vec::new(),
         problem: None,
         skipped: Vec::new(),
         lines: std::sync::OnceLock::default(),
     };
-    let Some(lang) = crate::core::lang::Lang::from_path(rel) else {
-        return fs;
+    let Some(language) = language::Language::from_path(relative_path) else {
+        return scanned;
     };
-    let Ok(bytes) = std::fs::read(root.join(rel)) else {
-        fs.problem = Some(Problem::Unreadable);
-        return fs;
+    let Ok(bytes) = std::fs::read(root.join(relative_path)) else {
+        scanned.problem = Some(Problem::Unreadable);
+        return scanned;
     };
-    let Ok(src) = String::from_utf8(bytes) else {
-        fs.problem = Some(Problem::NotUtf8);
-        return fs;
+    let Ok(source) = String::from_utf8(bytes) else {
+        scanned.problem = Some(Problem::NotUtf8);
+        return scanned;
     };
-    fs.src = src;
-    let has_word = |t: &str| {
-        let l = t.to_ascii_lowercase();
-        words.iter().any(|w| l.contains(w.as_str()))
+    scanned.source = source;
+    let has_word = |text: &str| {
+        let lowered = text.to_ascii_lowercase();
+        words.iter().any(|word| lowered.contains(word.as_str()))
     };
     // files without any word are not parsed, so their syntax errors go unreported
-    if !has_word(&fs.src) {
-        return fs;
+    if !has_word(&scanned.source) {
+        return scanned;
     }
-    let mut c = capture::Collector {
+    let mut collector = capture::Collector {
         parser,
-        src: &fs.src,
+        source: &scanned.source,
         words,
         best: capture::Best::default(),
         skipped: Vec::new(),
     };
-    if let Err(p) = c.collect(lang, None, 0) {
-        fs.problem = Some(p);
-        return fs;
+    if let Err(problem) = collector.collect(language, None, 0) {
+        scanned.problem = Some(problem);
+        return scanned;
     }
-    let (best, skipped) = (c.best, c.skipped);
-    fs.skipped = skipped;
-    let mut occs: Vec<Occ> = best
+    let (best, skipped) = (collector.best, collector.skipped);
+    scanned.skipped = skipped;
+    let mut occurrences: Vec<Occurrence> = best
         .into_iter()
-        .map(|(range, (cap, _))| Occ { range, cap })
+        .map(|(range, (capture, _))| Occurrence { range, capture })
         .collect();
-    occs.sort_by_key(|o| (o.range.start, std::cmp::Reverse(o.range.end)));
+    occurrences.sort_by_key(|occurrence| {
+        (
+            occurrence.range.start,
+            std::cmp::Reverse(occurrence.range.end),
+        )
+    });
     // drop partial overlaps, keeping the higher priority
-    let mut kept: Vec<Occ> = Vec::with_capacity(occs.len());
-    for o in occs {
+    let mut kept: Vec<Occurrence> = Vec::with_capacity(occurrences.len());
+    for occurrence in occurrences {
         match kept.last_mut() {
-            Some(l) if o.range.start < l.range.end => {
-                if capture::priority(o.cap) > capture::priority(l.cap) {
-                    *l = o;
+            Some(last) if occurrence.range.start < last.range.end => {
+                if capture::priority(occurrence.capture) > capture::priority(last.capture) {
+                    *last = occurrence;
                 }
             }
-            _ => kept.push(o),
+            _ => kept.push(occurrence),
         }
     }
-    kept.retain(|o| o.cap != Cap::Skip);
-    fs.occs = kept;
-    fs
+    kept.retain(|occurrence| occurrence.capture != Capture::Skip);
+    scanned.occurrences = kept;
+    scanned
 }
 
 /// Walks and scans the project under `root`, in parallel.
 #[must_use]
-pub fn project(root: &Path, cfg: &Config) -> Project {
+pub fn project(root: &Path, config: &Config) -> Project {
     use rayon::prelude::*;
-    let files = crate::core::walk::walk(root, cfg);
-    let words = all_words(cfg);
+    let files = walk::walk(root, config);
+    let words = all_words(config);
     let scans: Vec<File> = files
         .par_iter()
-        .filter_map(|(rel, rule)| rule.map(|r| (rel, r)))
-        .map_init(tree_sitter::Parser::new, |p, (rel, rule)| {
-            scan_file(p, root, rel, rule, &words)
+        .filter_map(|(relative_path, rule)| rule.map(|rule_index| (relative_path, rule_index)))
+        .map_init(tree_sitter::Parser::new, |parser, (relative_path, rule)| {
+            scan_file(parser, root, relative_path, rule, &words)
         })
         .collect();
     let index = scans
         .iter()
         .enumerate()
-        .map(|(i, s)| (s.rel.clone(), i))
+        .map(|(index, scan)| (scan.relative_path.clone(), index))
         .collect();
     Project {
         root: root.to_path_buf(),
@@ -215,103 +235,107 @@ pub fn project(root: &Path, cfg: &Config) -> Project {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use Cap::*;
+    use Capture::*;
     use Kind::{Comment, Field, Function, Label, Parameter};
     use std::fs;
 
-    const CFG: &str = "[[words]]\nfrom = \"bla\"\nto = \"hello\"\n[files.\"**/*\"]\nkinds = []\n";
+    const CONFIG: &str =
+        "[[words]]\nfrom = \"bla\"\nto = \"hello\"\n[files.\"**/*\"]\nkinds = []\n";
 
-    fn scan_one(name: &str, src: &[u8]) -> File {
-        let d = tempfile::tempdir().unwrap();
-        fs::write(d.path().join(name), src).unwrap();
-        project(d.path(), &Config::parse(CFG).unwrap())
+    fn scan_one(name: &str, source: &[u8]) -> File {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(name), source).unwrap();
+        project(dir.path(), &Config::parse(CONFIG).unwrap())
             .scans
             .remove(0)
     }
 
     #[test]
     fn ts_example() {
-        let s = scan_one("a.ts", b"const bla = (BLA: string) => { Bla: BLA };\n");
+        let scanned = scan_one("a.ts", b"const bla = (BLA: string) => { Bla: BLA };\n");
         assert_eq!(
-            s.occs,
+            scanned.occurrences,
             vec![
-                Occ {
+                Occurrence {
                     range: 6..9,
-                    cap: Def(Function)
+                    capture: Def(Function)
                 },
-                Occ {
+                Occurrence {
                     range: 13..16,
-                    cap: Def(Parameter)
+                    capture: Def(Parameter)
                 },
-                Occ {
+                Occurrence {
                     range: 31..34,
-                    cap: Def(Field)
+                    capture: Def(Field)
                 },
-                Occ {
+                Occurrence {
                     range: 36..39,
-                    cap: Name
+                    capture: Name
                 }
             ]
         );
     }
     #[test]
     fn embedded_parse_error_skips_region() {
-        let s = scan_one("a.md", b"bla notes\n\n```ts\nconst = bla;\n```\n");
-        assert_eq!(s.problem, None);
-        assert_eq!(s.skipped.len(), 1);
-        assert_eq!(s.occs.len(), 1, "{:?}", s.occs);
+        let scanned = scan_one("a.md", b"bla notes\n\n```ts\nconst = bla;\n```\n");
+        assert_eq!(scanned.problem, None);
+        assert_eq!(scanned.skipped.len(), 1);
+        assert_eq!(scanned.occurrences.len(), 1, "{:?}", scanned.occurrences);
     }
 
     #[test]
     fn ts_label() {
-        let s = scan_one("a.ts", b"bla: for (;;) { break bla; }\n");
+        let scanned = scan_one("a.ts", b"bla: for (;;) { break bla; }\n");
         assert_eq!(
-            s.occs,
+            scanned.occurrences,
             vec![
-                Occ {
+                Occurrence {
                     range: 0..3,
-                    cap: Def(Label)
+                    capture: Def(Label)
                 },
-                Occ {
+                Occurrence {
                     range: 22..25,
-                    cap: Name
+                    capture: Name
                 }
             ]
         );
     }
     #[test]
     fn js_comment_and_import() {
-        let s = scan_one("a.js", b"function bla() {} // bla");
+        let scanned = scan_one("a.js", b"function bla() {} // bla");
         assert_eq!(
-            s.occs,
+            scanned.occurrences,
             vec![
-                Occ {
+                Occurrence {
                     range: 9..12,
-                    cap: Def(Function)
+                    capture: Def(Function)
                 },
-                Occ {
+                Occurrence {
                     range: 18..24,
-                    cap: Text(Comment)
+                    capture: Text(Comment)
                 }
             ]
         );
-        let s = scan_one("b.js", b"import { x } from \"./bla/bla\";");
+        let scanned = scan_one("b.js", b"import { x } from \"./bla/bla\";");
         assert_eq!(
-            s.occs,
-            vec![Occ {
+            scanned.occurrences,
+            vec![Occurrence {
                 range: 19..28,
-                cap: Import
+                capture: Import
             }]
         );
     }
     #[test]
     fn no_word_no_occs() {
-        assert_eq!(scan_one("a.ts", b"const x = 1;").occs, []);
+        assert_eq!(scan_one("a.ts", b"const x = 1;").occurrences, []);
     }
     #[test]
     fn parse_error_flagged() {
-        let s = scan_one("a.ts", b"const bla = ;");
-        assert_eq!((s.problem, s.occs.len()), (Some(Problem::ParseError), 0));
+        let scanned = scan_one("a.ts", b"const bla = ;");
+        assert_eq!(
+            (scanned.problem, scanned.occurrences.len()),
+            (Some(Problem::ParseError), 0)
+        );
     }
     #[test]
     fn non_utf8_is_skipped() {

@@ -1,11 +1,11 @@
 //! `lexmorph run` and `lexmorph lint`: plan the rename, report it, and optionally write and verify it.
 
 use crate::cli::{Common, Format};
-use crate::config::Config;
-use crate::core::finding::{Code, Finding, Severity};
-use crate::core::{apply, collisions, plan, scan};
 use crate::error::{Error, Status};
 use crate::io::{Output, report};
+use config::Config;
+use plan::finding::{Code, Finding, Severity};
+use plan::{apply, collisions};
 
 /// `run` renames to the `to` words; `lint` reports what still uses the `from` words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,19 +26,19 @@ pub fn run(common: &Common, mode: Mode, write: bool, io: &mut Output<'_>) -> Res
         .config
         .clone()
         .unwrap_or_else(|| common.path.join("lexmorph.toml"));
-    let mut cfg = Config::load(&cfg_path).map_err(Error::Config)?;
+    let mut config = Config::load(&cfg_path).map_err(Error::Config)?;
     if common.reverse {
-        cfg = cfg.reversed();
+        config = config.reversed();
     }
-    let project = scan::project(&common.path, &cfg);
-    let plan = plan::build(&project, &cfg);
+    let project = scan::project(&common.path, &config);
+    let plan = plan::build(&project, &config);
 
     let mut findings = plan.findings.clone();
     let cfg_rel = cfg_path.strip_prefix(&common.path).unwrap_or(&cfg_path);
-    findings.extend(cfg.chains.iter().map(|chain| Finding {
+    findings.extend(config.chains.iter().map(|chain| Finding {
         path: cfg_rel.to_path_buf(),
         line: 0,
-        col: 0,
+        column: 0,
         severity: Severity::Warning,
         code: Code::Chain,
         message: format!(
@@ -49,7 +49,7 @@ pub fn run(common: &Common, mode: Mode, write: bool, io: &mut Output<'_>) -> Res
     match mode {
         // no collision scan: after forward, the target word is everywhere by design
         Mode::Lint => findings.extend(collisions::lint_findings(&project, &plan)),
-        Mode::Run => findings.extend(collisions::collisions(&project, &cfg, &plan)),
+        Mode::Run => findings.extend(collisions::collisions(&project, &config, &plan)),
     }
     // `lint --fix` applies the renames lint reports, so those don't block it
     let blocking = if mode == Mode::Lint && write {
@@ -57,22 +57,24 @@ pub fn run(common: &Common, mode: Mode, write: bool, io: &mut Output<'_>) -> Res
     } else {
         &findings
     };
-    let has_errors = blocking.iter().any(|f| f.severity == Severity::Error);
+    let has_errors = blocking
+        .iter()
+        .any(|finding| finding.severity == Severity::Error);
 
     let verify = if write && !has_errors {
         apply::write(&project, &plan)?;
-        apply::verify(&project, &cfg, &plan)
+        apply::verify(&project, &config, &plan)
     } else {
         Vec::new()
     };
     match common.format {
-        Format::Json => writeln!(io.out, "{}", report::json(&plan, &findings, &verify)?)?,
+        Format::Json => writeln!(io.stdout, "{}", report::json(&plan, &findings, &verify)?)?,
         Format::Pretty => {
             let preview = mode == Mode::Run && !write;
-            report::pretty(io.out, &project, &plan, &findings, preview, io.color)?;
-            for (cmd, ok) in &verify {
+            report::pretty(io.stdout, &project, &plan, &findings, preview, io.color)?;
+            for (command, ok) in &verify {
                 let label = if *ok { "verify ok:" } else { "verify failed:" };
-                writeln!(io.out, "{label} {cmd}")?;
+                writeln!(io.stdout, "{label} {command}")?;
             }
         }
     }

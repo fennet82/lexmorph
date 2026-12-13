@@ -35,8 +35,8 @@ pub enum Status {
 }
 
 impl From<Status> for ExitCode {
-    fn from(s: Status) -> Self {
-        match s {
+    fn from(status: Status) -> Self {
+        match status {
             Status::Clean => Self::SUCCESS,
             Status::Problems => Self::from(1),
         }

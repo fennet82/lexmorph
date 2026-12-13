@@ -8,7 +8,7 @@ use std::path::PathBuf;
 pub struct Cli {
     /// The subcommand to run.
     #[command(subcommand)]
-    pub cmd: Cmd,
+    pub command: Command,
 }
 
 /// Options shared by `run` and `lint`.
@@ -39,7 +39,7 @@ pub enum Format {
 
 /// The subcommands.
 #[derive(Debug, Subcommand)]
-pub enum Cmd {
+pub enum Command {
     /// Plan the rename and print a diff; --write applies it
     Run {
         /// Shared options.

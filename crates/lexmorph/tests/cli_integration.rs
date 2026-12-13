@@ -9,25 +9,25 @@ use std::path::Path;
 
 #[test]
 fn ts_dry_run_changes_nothing() {
-    let d = copy_fixture("ts", "input");
-    let (code, out) = lexmorph(d.path(), &["run"]);
+    let dir = copy_fixture("ts", "input");
+    let (code, out) = lexmorph(dir.path(), &["run"]);
     assert_eq!(code, 0, "{out}");
     assert!(
         out.contains("src/bla/bla.ts → src/hello/hello.ts") && out.contains("+export const hello"),
         "{out}"
     );
-    assert_tree_eq(d.path(), &fixture("ts", "input"));
+    assert_tree_eq(dir.path(), &fixture("ts", "input"));
 }
 
 #[test]
 fn ts_forward_then_reverse_round_trips() {
-    let d = copy_fixture("ts", "input");
-    let (code, out) = lexmorph(d.path(), &["run", "--write"]);
+    let dir = copy_fixture("ts", "input");
+    let (code, out) = lexmorph(dir.path(), &["run", "--write"]);
     assert_eq!(code, 0, "{out}");
-    assert_tree_eq(d.path(), &fixture("ts", "expected"));
-    let (code, out) = lexmorph(d.path(), &["run", "--write", "--reverse"]);
+    assert_tree_eq(dir.path(), &fixture("ts", "expected"));
+    let (code, out) = lexmorph(dir.path(), &["run", "--write", "--reverse"]);
     assert_eq!(code, 0, "{out}");
-    assert_tree_eq(d.path(), &fixture("ts", "input"));
+    assert_tree_eq(dir.path(), &fixture("ts", "input"));
 }
 
 #[test]
@@ -41,35 +41,35 @@ fn ts_lint() {
         out.contains("external") && out.contains("possible"),
         "{out}"
     );
-    let d = copy_fixture("ts", "input");
-    assert_eq!(lexmorph(d.path(), &["lint", "--fix"]).0, 0);
-    assert_tree_eq(d.path(), &fixture("ts", "expected"));
+    let dir = copy_fixture("ts", "input");
+    assert_eq!(lexmorph(dir.path(), &["lint", "--fix"]).0, 0);
+    assert_tree_eq(dir.path(), &fixture("ts", "expected"));
 }
 
 #[test]
 fn collision_blocks_write() {
-    let d = copy_fixture("ts", "input");
-    fs::write(d.path().join("src/extra.ts"), "export const hello = 1;\n").unwrap();
-    let (code, out) = lexmorph(d.path(), &["run", "--write"]);
+    let dir = copy_fixture("ts", "input");
+    fs::write(dir.path().join("src/extra.ts"), "export const hello = 1;\n").unwrap();
+    let (code, out) = lexmorph(dir.path(), &["run", "--write"]);
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("collision"), "{out}");
-    assert!(d.path().join("src/bla/bla.ts").exists());
+    assert!(dir.path().join("src/bla/bla.ts").exists());
 }
 
 #[test]
 fn allowed_swap_renames_both_ways_with_a_warning() {
-    let d = tempfile::tempdir().unwrap();
-    let cfg = "allow_chains = true\n[[words]]\nfrom = \"bla\"\nto = \"hello\"\n[[words]]\nfrom = \"hello\"\nto = \"bla\"\n[files.\"**/*.ts\"]\nkinds = [\"variable\", \"file\"]\n";
-    fs::write(d.path().join("lexmorph.toml"), cfg).unwrap();
-    fs::write(d.path().join("bla.ts"), "export const bla = 1;\n").unwrap();
-    fs::write(d.path().join("hello.ts"), "export const hello = 2;\n").unwrap();
-    let (code, out) = lexmorph(d.path(), &["run", "--write"]);
+    let dir = tempfile::tempdir().unwrap();
+    let config = "allow_chains = true\n[[words]]\nfrom = \"bla\"\nto = \"hello\"\n[[words]]\nfrom = \"hello\"\nto = \"bla\"\n[files.\"**/*.ts\"]\nkinds = [\"variable\", \"file\"]\n";
+    fs::write(dir.path().join("lexmorph.toml"), config).unwrap();
+    fs::write(dir.path().join("bla.ts"), "export const bla = 1;\n").unwrap();
+    fs::write(dir.path().join("hello.ts"), "export const hello = 2;\n").unwrap();
+    let (code, out) = lexmorph(dir.path(), &["run", "--write"]);
     assert_eq!(code, 0, "{out}");
     assert!(
         out.contains("bla → hello → bla") && out.contains("chain"),
         "{out}"
     );
-    let read = |f: &str| fs::read_to_string(d.path().join(f)).unwrap();
+    let read = |file: &str| fs::read_to_string(dir.path().join(file)).unwrap();
     assert_eq!(read("hello.ts"), "export const hello = 1;\n");
     assert_eq!(read("bla.ts"), "export const bla = 2;\n");
 }
@@ -80,41 +80,41 @@ fn json_format() {
         copy_fixture("ts", "input").path(),
         &["run", "--format", "json"],
     );
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert!(v["findings"].is_array() && v["files"].is_object());
+    let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(json["findings"].is_array() && json["files"].is_object());
 }
 
 #[test]
 fn json_with_verify_stays_valid_json() {
-    let d = copy_fixture("ts", "input");
-    let cfg = d.path().join("lexmorph.toml");
-    let s = fs::read_to_string(&cfg).unwrap() + "verify = \"echo noise\"\n";
-    fs::write(&cfg, s).unwrap();
-    let o = cargo_bin_cmd!("lexmorph")
+    let dir = copy_fixture("ts", "input");
+    let config = dir.path().join("lexmorph.toml");
+    let config_text = fs::read_to_string(&config).unwrap() + "verify = \"echo noise\"\n";
+    fs::write(&config, config_text).unwrap();
+    let output = cargo_bin_cmd!("lexmorph")
         .args(["run", "--write", "--format", "json"])
-        .current_dir(d.path())
+        .current_dir(dir.path())
         .output()
         .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
-    assert_eq!(v["verify"][0]["ok"], true);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["verify"][0]["ok"], true);
 }
 
 #[test]
 fn failing_verify_exits_1() {
-    let d = copy_fixture("ts", "input");
-    let cfg = d.path().join("lexmorph.toml");
-    let s = fs::read_to_string(&cfg).unwrap() + "verify = \"exit 3\"\n";
-    fs::write(&cfg, s).unwrap();
-    let (code, out) = lexmorph(d.path(), &["run", "--write"]);
+    let dir = copy_fixture("ts", "input");
+    let config = dir.path().join("lexmorph.toml");
+    let config_text = fs::read_to_string(&config).unwrap() + "verify = \"exit 3\"\n";
+    fs::write(&config, config_text).unwrap();
+    let (code, out) = lexmorph(dir.path(), &["run", "--write"]);
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("verify failed"), "{out}");
 }
 
 #[test]
 fn bad_config_exits_2() {
-    let d = tempfile::tempdir().unwrap();
-    fs::write(d.path().join("lexmorph.toml"), "nope").unwrap();
-    assert_eq!(lexmorph(d.path(), &["lint"]).0, 2);
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("lexmorph.toml"), "nope").unwrap();
+    assert_eq!(lexmorph(dir.path(), &["lint"]).0, 2);
 }
 
 #[test]
@@ -149,62 +149,63 @@ fn yaml_fixture() {
 
 #[test]
 fn languages_lists_json() {
-    let o = cargo_bin_cmd!("lexmorph")
+    let output = cargo_bin_cmd!("lexmorph")
         .args(["languages", "--format", "json"])
         .output()
         .unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
-    let ts = v
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let ts = json
         .as_array()
         .unwrap()
         .iter()
-        .find(|l| l["name"] == "typescript")
+        .find(|language| language["name"] == "typescript")
         .unwrap();
     assert!(
         ts["extensions"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|e| e == "ts")
+            .any(|extension| extension == "ts")
     );
     assert!(
         ts["kinds"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|k| k == "function")
+            .any(|kind| kind == "function")
     );
-    let vue = v
+    let vue = json
         .as_array()
         .unwrap()
         .iter()
-        .find(|l| l["name"] == "vue")
+        .find(|language| language["name"] == "vue")
         .unwrap();
     assert!(
         vue["kinds"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|k| k == "selector"),
+            .any(|kind| kind == "selector"),
         "{vue}"
     );
     let injects = vue["injects"].as_array().unwrap();
     assert!(
-        injects.iter().any(|k| k == "typescript") && injects.iter().any(|k| k == "scss"),
+        injects.iter().any(|kind| kind == "typescript")
+            && injects.iter().any(|kind| kind == "scss"),
         "{vue}"
     );
-    let md = v
+    let md = json
         .as_array()
         .unwrap()
         .iter()
-        .find(|l| l["name"] == "markdown")
+        .find(|language| language["name"] == "markdown")
         .unwrap();
     assert!(
         md["injects"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|k| k == "fenced code"),
+            .any(|kind| kind == "fenced code"),
         "{md}"
     );
 }
@@ -251,8 +252,8 @@ fn contract_fixture() {
 #[test]
 fn contract_file_rename_warns() {
     let (_, out) = lexmorph(copy_fixture("contract", "input").path(), &["run"]);
-    for w in ["contract", "wire", "API", "database"] {
-        assert!(out.contains(w), "missing {w}:\n{out}");
+    for word in ["contract", "wire", "API", "database"] {
+        assert!(out.contains(word), "missing {word}:\n{out}");
     }
     assert!(out.contains("schema/bla.proto\n  0:0"), "{out}");
 }
@@ -285,18 +286,18 @@ fn skill_config_template_parses() {
         .split("```")
         .next()
         .unwrap();
-    let d = tempfile::tempdir().unwrap();
-    fs::write(d.path().join("lexmorph.toml"), toml).unwrap();
-    let (code, out) = lexmorph(d.path(), &["run"]);
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("lexmorph.toml"), toml).unwrap();
+    let (code, out) = lexmorph(dir.path(), &["run"]);
     assert_eq!(code, 0, "{out}");
 }
 
 #[test]
 fn config_error_goes_to_stderr_with_exit_2() {
-    let d = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
     cargo_bin_cmd!("lexmorph")
         .arg("run")
-        .current_dir(d.path())
+        .current_dir(dir.path())
         .assert()
         .code(2)
         .stdout(predicate::str::is_empty())
@@ -305,10 +306,10 @@ fn config_error_goes_to_stderr_with_exit_2() {
 
 #[test]
 fn json_stdout_is_only_json() {
-    let d = copy_fixture("ts", "input");
+    let dir = copy_fixture("ts", "input");
     let out = cargo_bin_cmd!("lexmorph")
         .args(["run", "--format", "json"])
-        .current_dir(d.path())
+        .current_dir(dir.path())
         .assert()
         .success()
         .get_output()
@@ -319,11 +320,15 @@ fn json_stdout_is_only_json() {
 
 #[test]
 fn env_vars_set_config_and_format() {
-    let d = copy_fixture("ts", "input");
-    fs::rename(d.path().join("lexmorph.toml"), d.path().join("other.toml")).unwrap();
+    let dir = copy_fixture("ts", "input");
+    fs::rename(
+        dir.path().join("lexmorph.toml"),
+        dir.path().join("other.toml"),
+    )
+    .unwrap();
     cargo_bin_cmd!("lexmorph")
         .arg("run")
-        .current_dir(d.path())
+        .current_dir(dir.path())
         .env("LEXMORPH_CONFIG", "other.toml")
         .env("LEXMORPH_FORMAT", "json")
         .assert()

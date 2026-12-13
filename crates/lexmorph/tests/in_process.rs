@@ -17,38 +17,38 @@ fn run_in(dir: &std::path::Path, args: &[&str]) -> (Result<Status, Error>, Strin
             .chain([&path.as_ref()]),
     )
     .unwrap();
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let r = run(
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let result = run(
         cli,
         &mut io::Output {
-            out: &mut out,
-            err: &mut err,
+            stdout: &mut stdout,
+            stderr: &mut stderr,
             color: false,
         },
     );
-    (r, String::from_utf8(out).unwrap())
+    (result, String::from_utf8(stdout).unwrap())
 }
 
 #[test]
 fn dry_run_reports_and_changes_nothing() {
-    let d = tempfile::tempdir().unwrap();
-    let cfg =
+    let dir = tempfile::tempdir().unwrap();
+    let config =
         "[[words]]\nfrom = \"bla\"\nto = \"hello\"\n[files.\"**/*.ts\"]\nkinds = [\"variable\"]\n";
-    std::fs::write(d.path().join("lexmorph.toml"), cfg).unwrap();
-    std::fs::write(d.path().join("a.ts"), "const bla = 1;\n").unwrap();
-    let (r, out) = run_in(d.path(), &["run"]);
-    assert_eq!(r.unwrap(), Status::Clean);
+    std::fs::write(dir.path().join("lexmorph.toml"), config).unwrap();
+    std::fs::write(dir.path().join("a.ts"), "const bla = 1;\n").unwrap();
+    let (result, out) = run_in(dir.path(), &["run"]);
+    assert_eq!(result.unwrap(), Status::Clean);
     assert!(out.contains("+const hello = 1;"), "{out}");
     assert_eq!(
-        std::fs::read_to_string(d.path().join("a.ts")).unwrap(),
+        std::fs::read_to_string(dir.path().join("a.ts")).unwrap(),
         "const bla = 1;\n"
     );
 }
 
 #[test]
 fn missing_config_is_a_config_error() {
-    let d = tempfile::tempdir().unwrap();
-    let (r, out) = run_in(d.path(), &["lint"]);
-    assert!(matches!(r, Err(Error::Config(_))));
+    let dir = tempfile::tempdir().unwrap();
+    let (result, out) = run_in(dir.path(), &["lint"]);
+    assert!(matches!(result, Err(Error::Config(_))));
     assert_eq!(out, "");
 }

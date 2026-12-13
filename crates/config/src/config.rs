@@ -1,10 +1,12 @@
 //! The `lexmorph.toml` model: words, kinds, per-glob rules and excludes, parsed and validated once.
 
-use crate::core::words::{Mode, Pair};
+#![forbid(unsafe_code)]
+
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
+use words::{Mode, Pair};
 
 /// What an occurrence is; rules enable renaming per kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize, Serialize)]
@@ -45,7 +47,7 @@ impl std::fmt::Display for Kind {
 impl Kind {
     /// Parses a kind's config name (`"function"`).
     #[must_use]
-    pub fn parse(s: &str) -> Option<Self> {
+    pub fn parse(name: &str) -> Option<Self> {
         const ALL: [Kind; 12] = [
             Kind::Function,
             Kind::Type,
@@ -60,7 +62,7 @@ impl Kind {
             Kind::File,
             Kind::Folder,
         ];
-        ALL.into_iter().find(|k| k.as_str() == s)
+        ALL.into_iter().find(|kind| kind.as_str() == name)
     }
 
     /// The kind's config name.
@@ -183,10 +185,10 @@ impl Config {
     ///
     /// Fails when the file cannot be read or is not a valid config (see [`Config::parse`]).
     pub fn load(path: &Path) -> anyhow::Result<Self> {
-        let src = std::fs::read_to_string(path).with_context(|| path.display().to_string())?;
-        let mut c = Self::parse(&src).with_context(|| path.display().to_string())?;
-        c.path = Some(path.to_path_buf());
-        Ok(c)
+        let source = std::fs::read_to_string(path).with_context(|| path.display().to_string())?;
+        let mut config = Self::parse(&source).with_context(|| path.display().to_string())?;
+        config.path = Some(path.to_path_buf());
+        Ok(config)
     }
 
     /// Parses a config from TOML text.
@@ -195,33 +197,34 @@ impl Config {
     ///
     /// Fails on invalid TOML, unknown kinds, an empty or malformed `words` list, a word renamed
     /// twice, two words renamed to one, a chain or swap without `allow_chains`, or an invalid glob.
-    pub fn parse(src: &str) -> anyhow::Result<Self> {
-        let raw: Raw = toml::from_str(src)?;
+    pub fn parse(source: &str) -> anyhow::Result<Self> {
+        let raw: Raw = toml::from_str(source)?;
         anyhow::ensure!(
             !raw.words.is_empty(),
             "`words` must have at least one entry"
         );
         let mut pairs = Vec::new();
-        for w in &raw.words {
-            for s in [&w.from, &w.to] {
-                let ok = !s.trim().is_empty()
-                    && s.split(' ')
-                        .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric()));
+        for entry in &raw.words {
+            for word in [&entry.from, &entry.to] {
+                let ok = !word.trim().is_empty()
+                    && word.split(' ').all(|part| {
+                        !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                    });
                 anyhow::ensure!(
                     ok,
-                    "word {s:?} must be ASCII alphanumeric words separated by single spaces"
+                    "word {word:?} must be ASCII alphanumeric words separated by single spaces"
                 );
             }
-            pairs.push(Pair::new(&w.from, &w.to));
+            pairs.push(Pair::new(&entry.from, &entry.to));
         }
-        for (i, a) in pairs.iter().enumerate() {
-            for b in pairs.iter().skip(i + 1) {
-                let (from, to) = (a.from.join(" "), a.to.join(" "));
-                anyhow::ensure!(a.from != b.from, "word {from:?} is renamed twice");
+        for (index, earlier) in pairs.iter().enumerate() {
+            for later in pairs.iter().skip(index + 1) {
+                let (from, to) = (earlier.from.join(" "), earlier.to.join(" "));
+                anyhow::ensure!(earlier.from != later.from, "word {from:?} is renamed twice");
                 anyhow::ensure!(
-                    a.to != b.to,
+                    earlier.to != later.to,
                     "words {from:?} and {:?} both rename to {to:?}; `--reverse` could not undo that",
-                    b.from.join(" ")
+                    later.from.join(" ")
                 );
             }
         }
@@ -235,24 +238,27 @@ impl Config {
         }
         let mut rules = Vec::new();
         let mut matchers = Vec::new();
-        for (glob, v) in raw.files {
-            let r: RawRule = v.try_into().with_context(|| format!("files.{glob:?}"))?;
+        for (glob, table) in raw.files {
+            let rule: RawRule = table
+                .try_into()
+                .with_context(|| format!("files.{glob:?}"))?;
             matchers.push(globset::Glob::new(&glob)?.compile_matcher());
             rules.push(Rule {
-                kinds: r.kinds,
-                mode: r.mode,
-                verify: r.verify,
+                kinds: rule.kinds,
+                mode: rule.mode,
+                verify: rule.verify,
             });
         }
-        let mut ex = globset::GlobSetBuilder::new();
-        for g in BUILTIN_EXCLUDES
+        let mut excludes = globset::GlobSetBuilder::new();
+        for pattern in BUILTIN_EXCLUDES
             .iter()
             .copied()
             .chain(raw.exclude.iter().map(String::as_str))
         {
-            ex.add(globset::Glob::new(g).with_context(|| format!("exclude {g:?}"))?);
+            excludes
+                .add(globset::Glob::new(pattern).with_context(|| format!("exclude {pattern:?}"))?);
         }
-        let exclude = ex.build()?;
+        let exclude = excludes.build()?;
         Ok(Self {
             path: None,
             pairs,
@@ -277,24 +283,26 @@ impl Config {
 
     /// Index of the first rule whose glob matches the root-relative path.
     #[must_use]
-    pub fn rule_for(&self, rel: &Path) -> Option<usize> {
-        self.matchers.iter().position(|m| m.is_match(rel))
+    pub fn rule_for(&self, relative: &Path) -> Option<usize> {
+        self.matchers
+            .iter()
+            .position(|matcher| matcher.is_match(relative))
     }
 }
 
 /// Each link where one pair's target is another pair's source, as `a → b → c`, sorted.
 fn chains(pairs: &[Pair]) -> Vec<String> {
     let mut out = Vec::new();
-    for a in pairs {
-        for b in pairs
+    for first in pairs {
+        for second in pairs
             .iter()
-            .filter(|b| b.from.iter().any(|w| a.to.contains(w)))
+            .filter(|second| second.from.iter().any(|word| first.to.contains(word)))
         {
             out.push(format!(
                 "{} → {} → {}",
-                a.from.join(" "),
-                a.to.join(" "),
-                b.to.join(" ")
+                first.from.join(" "),
+                first.to.join(" "),
+                second.to.join(" ")
             ));
         }
     }
@@ -306,7 +314,7 @@ fn chains(pairs: &[Pair]) -> Vec<String> {
 mod tests {
     use super::*;
 
-    const EX: &str = r#"
+    const EXAMPLE: &str = r#"
 keep = ["helloWorld"]
 [[words]]
 from = "bla"
@@ -323,30 +331,30 @@ kinds = ["comment"]
 
     #[test]
     fn parses_in_order_first_match_wins() {
-        let c = Config::parse(EX).unwrap();
-        assert_eq!(c.rule_for(Path::new("src/a.ts")), Some(0));
-        assert_eq!(c.rule_for(Path::new("helm/x.yml")), Some(1));
-        assert_eq!(c.rule_for(Path::new("README.md")), Some(2));
-        assert_eq!(c.rules[0].mode, Mode::Segment);
-        assert_eq!(c.rules[1].mode, Mode::Substring);
-        assert!(c.keep.contains("helloWorld"));
+        let config = Config::parse(EXAMPLE).unwrap();
+        assert_eq!(config.rule_for(Path::new("src/a.ts")), Some(0));
+        assert_eq!(config.rule_for(Path::new("helm/x.yml")), Some(1));
+        assert_eq!(config.rule_for(Path::new("README.md")), Some(2));
+        assert_eq!(config.rules[0].mode, Mode::Segment);
+        assert_eq!(config.rules[1].mode, Mode::Substring);
+        assert!(config.keep.contains("helloWorld"));
     }
     #[test]
     fn parses_exclude() {
-        let e = format!(
+        let error = format!(
             "{:#}",
             Config::parse("exclude = [\"a/[\"]\n[[words]]\nfrom = \"a\"\nto = \"b\"").unwrap_err()
         );
-        assert!(e.contains("a/["), "{e}");
+        assert!(error.contains("a/["), "{error}");
     }
     #[test]
     fn reversed_swaps_pairs() {
-        let c = Config::parse(EX).unwrap().reversed();
-        assert_eq!(c.pairs, vec![Pair::new("hello", "bla")]);
+        let config = Config::parse(EXAMPLE).unwrap().reversed();
+        assert_eq!(config.pairs, vec![Pair::new("hello", "bla")]);
     }
     #[test]
     fn rejects_bad_configs() {
-        let bad = |s: &str| format!("{:#}", Config::parse(s).unwrap_err());
+        let bad = |text: &str| format!("{:#}", Config::parse(text).unwrap_err());
         assert!(bad("[[words]]\nfrom = \"bla!\"\nto = \"x\"").contains("alphanumeric"));
         assert!(
             bad("[[words]]\nfrom = \"a\"\nto = \"b\"\n[files.\"*\"]\nkinds = [\"klass\"]")
@@ -362,7 +370,7 @@ kinds = ["comment"]
                 .flat_map(|(from, to)| ["[[words]]\nfrom = \"", from, "\"\nto = \"", to, "\"\n"])
                 .collect();
             Config::parse(&format!("allow_chains = {allow}\n{entries}"))
-                .map_err(|e| format!("{e:#}"))
+                .map_err(|error| format!("{error:#}"))
         };
         // one word to two targets, or two words to one target, are errors whatever the setting
         for allow in [false, true] {

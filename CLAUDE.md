@@ -21,35 +21,36 @@ Where they disagree, this file decides; where this file is silent, Microsoft win
 ```text
 Cargo.toml                 virtual workspace: shared package metadata, dependency versions,
                            the lint policy (§9) and build profiles
-clippy.toml                lets tests unwrap/expect/index/panic
+clippy.toml                lets tests unwrap/expect/index/panic; no single-letter names
 rustfmt.toml               pins the 2024 style for editors and direct rustfmt runs
 rust-toolchain.toml        pinned toolchain
 .github/workflows/ci.yml   fmt, clippy, test, cargo audit on every push and PR
 .github/workflows/release.yml   manual, given a tag: sets the version, commits it to main,
                                 builds 6 targets, publishes the GitHub release
-crates/
-  lexmorph/                the CLI and its library
-    src/
-      main.rs              thin: parse Cli, build Output, call run, map ExitCode
-      lib.rs               pub fn run(cli, &mut Output) -> Result<Status, Error>
-      cli.rs               clap derive types only (their `///` docs are the --help text)
-      config.rs            lexmorph.toml model, parsed and validated once
-      error.rs             Error (thiserror) + Status; exit codes 0 / 1 / 2
-      commands/            one module per subcommand; thin, delegates to core/
-      core/                pure logic: no clap, no printing, no process::exit
-        lang.rs            LANGS table; Lang wraps &'static Spec
-        walk.rs scan.rs capture.rs   files → occurrences (Cap, Occ, Problem)
-        decide.rs          one occurrence → Decision (Rename / Leave / Warn)
-        plan/              scans → Plan (edits, renames, findings); tests.rs beside it
-        finding.rs         Finding, Severity, Code
-        paths/             file and folder renames, relative imports; tests.rs beside it
-        collisions.rs apply.rs words.rs
-        testkit.rs         #[cfg(test)] helpers: plan_with, plan_for, out, codes
-      io/                  Output, color detection, report rendering
+crates/                    one crate per responsibility; each lib root is named after its crate
+  words/                   words.rs: word segmentation and case-preserving rendering (no parsing)
+  config/                  config.rs: lexmorph.toml model and Kind, parsed and validated once
+  grammars/                grammars.rs + build.rs: vendored C grammars; the ONLY crate with unsafe
+  scan/                    files → occurrences
+    src/scan.rs            File, Project, Occurrence, Capture, Problem; scan::project
+    src/language.rs        LANGS table; Language wraps &'static Spec
+    src/walk.rs capture.rs walking the tree; query captures and embedded regions
     queries/*.scm          one tree-sitter query per language (§8)
-    tests/                 public-API tests: CLI (assert_cmd), in-process, fixtures
+  plan/                    occurrences → changes
+    src/plan.rs            Plan, Edit, plan::build; tests.rs beside it
+    src/decide.rs          one occurrence → Decision (Rename / Leave / Warn)
+    src/paths.rs           file and folder renames, relative imports; paths/tests.rs
+    src/collisions.rs finding.rs apply.rs
+    src/testkit.rs         #[cfg(test)] helpers: plan_with, plan_for, out, codes
     benches/pipeline.rs    criterion benchmark of scan + plan (M-HOTPATH)
-  lexmorph-grammars/       vendored C grammars + build.rs; the ONLY crate with unsafe
+  lexmorph/                the CLI
+    src/main.rs            thin: parse Cli, build Output, call run, map ExitCode
+    src/lexmorph.rs        pub fn run(cli, &mut Output) -> Result<Status, Error>
+    src/cli.rs             clap derive types only (their `///` docs are the --help text)
+    src/error.rs           Error (thiserror) + Status; exit codes 0 / 1 / 2
+    src/commands.rs        one module per subcommand under commands/; thin, delegates to plan
+    src/io.rs              Output, color detection; io/report.rs renders reports
+    tests/                 public-API tests: CLI (assert_cmd), in-process, fixtures
 plugin/                    Claude Code plugin with the config-writing skill
 ```
 
@@ -57,14 +58,18 @@ plugin/                    Claude Code plugin with the config-writing skill
   member and inherits `version`, `edition`, `license`, ... and its dependency versions from the
   root (M-CARGO-WORKSPACE, M-CRATES-IN-WORKSPACE). Add a dependency to
   `[workspace.dependencies]`, then `name.workspace = true` in the crate.
-- **Files stay under 350 lines.** Split by responsibility; a module with tests that push it over
-  becomes `module/mod.rs` + `module/tests.rs`.
+- **Crates by responsibility, Zed style.** Plain names (`scan`, not `lexmorph-scan`); the lib
+  root is named after the crate (`[lib] path = "src/scan.rs"`). Dependencies point one way:
+  `words` ← `config` ← `scan` ← `plan` ← `lexmorph`. A new crate needs a real boundary, not a
+  file that grew: prefer adding to an existing file over creating many small ones.
+- **No `mod.rs`** (`mod_module_files`): a module with children is `foo.rs` + `foo/`. Tests that
+  push a file over 350 lines move to `foo/tests.rs` (or `tests.rs` beside a crate root).
 - **`main.rs` is the only place that produces an exit code.** Never call `std::process::exit()`.
 - **Never edit the version by hand.** The release workflow's tag is its only source: it writes it
   into `Cargo.toml`, `Cargo.lock` and `plugin/.claude-plugin/plugin.json` and commits that to `main`.
-- New subcommand: a `Cmd` variant in `cli.rs`, a module in `commands/`, logic in `core/`.
-- New language: a `LANGS` row in `core/lang.rs` (bump the array length), a query in `queries/`,
-  and a fixture under `tests/fixtures/` with a round-trip test.
+- New subcommand: a `Command` variant in `cli.rs`, a module in `commands/`, logic in `plan`.
+- New language: a `LANGS` row in `crates/scan/src/language.rs` (bump the array length), a query in
+  `crates/scan/queries/`, and a fixture under `crates/lexmorph/tests/fixtures/` with a round-trip test.
 
 ---
 
@@ -107,9 +112,12 @@ plugin/                    Claude Code plugin with the config-writing skill
   Match our own enums exhaustively (`wildcard_enum_match_arm`).
 - Every type implements `Debug` (M-PUBLIC-DEBUG); types users read implement `Display`
   (M-PUBLIC-DISPLAY): `Error`, `Code`, `Kind`, `Severity`.
-- Names: at most two short words, never repeating the module (`lang::Spec`, `scan::File`, not
-  `LangSpec`, `FileScan`) (M-SHORT-NAMES); no `Manager`/`Service`/`Factory` (M-WEASEL-WORDS).
-- Associated functions only construct (`Config::parse`, `Lang::from_path`); other logic is a free
+- Names: at most two short words, never repeating the module (`language::Spec`, `scan::File`,
+  not `LanguageSpec`, `FileScan`) (M-SHORT-NAMES); no `Manager`/`Service`/`Factory` (M-WEASEL-WORDS).
+- **Full words for every name, Zed style**: `project`, `scan`, `occurrence`, `index`, never `p`,
+  `s`, `o`, `i`, `cfg`, `msg`. `min_ident_chars` rejects single letters, `i` and `n` included; the
+  rest is review. A serialized field keeps its JSON key with `#[serde(rename = "col")]`.
+- Associated functions only construct (`Config::parse`, `Language::from_path`); other logic is a free
   function or a method (M-REGULAR-FN).
 - Use modern std: `let ... else`, `matches!`, `is_some_and`, `map_or_else`, `str::trim_prefix`,
   `std::mem::DropGuard` for cleanup on early return, `!` for functions that never return.
@@ -118,8 +126,8 @@ plugin/                    Claude Code plugin with the config-writing skill
 
 ## 4. Safety
 
-- **No `unsafe` outside `crates/lexmorph-grammars`** (M-UNSAFE): its FFI declarations are the
-  only reason. `lib.rs` has `#![forbid(unsafe_code)]`; the workspace denies `unsafe_code`; the
+- **No `unsafe` outside `crates/grammars`** (M-UNSAFE): its FFI declarations are the
+  only reason. Every other crate root has `#![forbid(unsafe_code)]`; the workspace denies `unsafe_code`; the
   grammars crate opts out once with `#![expect(unsafe_code, reason)]`, uses `unsafe extern "C"`,
   and documents every block with `// SAFETY:`.
 - No unsound abstractions (M-UNSOUND); `unsafe fn` only where misuse is undefined behavior
@@ -237,7 +245,7 @@ Decided for this project, with the reason:
 | M-MIMALLOC-APPS | Measured: 3000-file run, median 2266 ms (system) vs 2283 ms (mimalloc). No gain, and it adds a C build to the static musl targets. Re-measure if allocation shows up in a profile. |
 | M-FAST-HASHER | Measured with `benches/pipeline.rs`: no difference beyond noise; the maps are small. Std `HashMap` stays. |
 | M-UNSAFE (Miri) | The only `unsafe` is FFI into C grammars, which Miri cannot execute; it is limited to one crate and documented. |
-| M-SMALLER-CRATES | The core has no other consumer; it stays a module tree of the `lexmorph` crate. |
+| M-SMALLER-CRATES | Followed: six crates split along the pipeline (`words`, `config`, `grammars`, `scan`, `plan`, `lexmorph`), so a lower crate cannot reach into a higher one and they compile in parallel. |
 | M-MOCKABLE-SYSCALLS, M-TEST-UTIL | No library consumers to mock for; tests use real temp directories. |
 | M-STATIC-VERIFICATION: `tests_outside_test_module` | Not enabled: contradicts M-INTEGRATION-TESTS. |
 | M-STATIC-VERIFICATION: `redundant_pub_crate` | Allowed: contradicts rustc's `unreachable_pub`, which is kept. |

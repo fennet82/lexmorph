@@ -2,3 +2,5 @@ allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-indexing-slicing-in-tests = true
 allow-panic-in-tests = true
+# Zed style: full words for every name, `i` and `n` included.
+allowed-idents-below-min-chars = []

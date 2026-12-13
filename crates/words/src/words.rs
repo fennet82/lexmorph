@@ -1,5 +1,7 @@
 //! Case-preserving word matching inside identifiers (`blaName`, `BLA_NAME`, `bla-name`).
 
+#![forbid(unsafe_code)]
+
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
@@ -47,7 +49,11 @@ impl Pair {
     /// Builds a pair from config words, lowercased and split on whitespace.
     #[must_use]
     pub fn new(from: &str, to: &str) -> Self {
-        let split = |s: &str| s.split_whitespace().map(str::to_ascii_lowercase).collect();
+        let split = |text: &str| {
+            text.split_whitespace()
+                .map(str::to_ascii_lowercase)
+                .collect()
+        };
         Self {
             from: split(from),
             to: split(to),
@@ -74,9 +80,9 @@ enum Case {
     Upper,
 }
 
-/// The casing of `s`; `None` for mixed case (`bLa`).
-fn case_of(s: &str) -> Option<Case> {
-    let mut letters = s.bytes().filter(u8::is_ascii_alphabetic);
+/// The casing of `word`; `None` for mixed case (`bLa`).
+fn case_of(word: &str) -> Option<Case> {
+    let mut letters = word.bytes().filter(u8::is_ascii_alphabetic);
     let first = letters.next()?;
     let rest: Vec<u8> = letters.collect();
     if first.is_ascii_lowercase() && rest.iter().all(u8::is_ascii_lowercase) {
@@ -98,90 +104,91 @@ fn case_of(s: &str) -> Option<Case> {
 /// Byte ranges of identifier-ish segments: split at non-alphanumerics,
 /// lower→Upper, `XMLBla` acronym boundaries and letter↔digit.
 fn segments(text: &str) -> Vec<Range<usize>> {
-    let b = text.as_bytes();
+    let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut start: Option<usize> = None;
-    let mut prev: Option<u8> = None;
-    for (i, &c) in b.iter().enumerate() {
-        let p = prev.replace(c);
-        if !c.is_ascii_alphanumeric() {
-            if let Some(s) = start.take() {
-                out.push(s..i);
+    let mut last_byte: Option<u8> = None;
+    for (index, &byte) in bytes.iter().enumerate() {
+        let previous = last_byte.replace(byte);
+        if !byte.is_ascii_alphanumeric() {
+            if let Some(segment_start) = start.take() {
+                out.push(segment_start..index);
             }
             continue;
         }
-        match (start, p) {
-            (Some(s), Some(p)) => {
-                let next_lower = b.get(i + 1).is_some_and(u8::is_ascii_lowercase);
-                let split = (p.is_ascii_lowercase() && c.is_ascii_uppercase())
-                    || (p.is_ascii_uppercase() && c.is_ascii_uppercase() && next_lower)
-                    || (p.is_ascii_alphabetic() != c.is_ascii_alphabetic());
+        match (start, previous) {
+            (Some(segment_start), Some(previous)) => {
+                let next_lower = bytes.get(index + 1).is_some_and(u8::is_ascii_lowercase);
+                let split = (previous.is_ascii_lowercase() && byte.is_ascii_uppercase())
+                    || (previous.is_ascii_uppercase() && byte.is_ascii_uppercase() && next_lower)
+                    || (previous.is_ascii_alphabetic() != byte.is_ascii_alphabetic());
                 if split {
-                    out.push(s..i);
-                    start = Some(i);
+                    out.push(segment_start..index);
+                    start = Some(index);
                 }
             }
-            _ => start = Some(i),
+            _ => start = Some(index),
         }
     }
-    if let Some(s) = start {
-        out.push(s..b.len());
+    if let Some(segment_start) = start {
+        out.push(segment_start..bytes.len());
     }
     out
 }
 
-/// The maximal run of `[A-Za-z0-9_-]` around `r`.
+/// The maximal run of `[A-Za-z0-9_-]` around `range`.
 #[must_use]
-pub fn token(text: &str, r: Range<usize>) -> Range<usize> {
-    let b = text.as_bytes();
-    let ok = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'-';
-    let mut s = r.start;
-    while s
+pub fn token(text: &str, range: Range<usize>) -> Range<usize> {
+    let bytes = text.as_bytes();
+    let ok = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-';
+    let mut start = range.start;
+    while start
         .checked_sub(1)
-        .and_then(|i| b.get(i))
-        .is_some_and(|&c| ok(c))
+        .and_then(|index| bytes.get(index))
+        .is_some_and(|&byte| ok(byte))
     {
-        s -= 1;
+        start -= 1;
     }
-    let mut e = r.end;
-    while b.get(e).is_some_and(|&c| ok(c)) {
-        e += 1;
+    let mut end = range.end;
+    while bytes.get(end).is_some_and(|&byte| ok(byte)) {
+        end += 1;
     }
-    s..e
+    start..end
 }
 
 /// The replacement words `to`, cased and joined like the token around `range`.
 fn render(text: &str, range: Range<usize>, case: Case, to: &[String]) -> String {
-    let tok = text.get(token(text, range)).unwrap_or_default();
+    let identifier = text.get(token(text, range)).unwrap_or_default();
     // keep the token's separator; SCREAMING words without one get `_`
-    let sep = if tok.contains('-') && !tok.contains('_') {
+    let separator = if identifier.contains('-') && !identifier.contains('_') {
         "-"
-    } else if tok.contains('_') || case == Case::Upper {
+    } else if identifier.contains('_') || case == Case::Upper {
         "_"
     } else {
         ""
     };
-    let title = |w: &str| {
-        let mut c = w.chars();
-        c.next()
-            .map_or_default(|f| f.to_ascii_uppercase().to_string() + c.as_str())
+    let title = |word: &str| {
+        let mut chars = word.chars();
+        chars
+            .next()
+            .map_or_default(|first| first.to_ascii_uppercase().to_string() + chars.as_str())
     };
     to.iter()
         .enumerate()
-        .map(|(i, w)| match case {
-            Case::Upper => w.to_ascii_uppercase(),
+        .map(|(index, word)| match case {
+            Case::Upper => word.to_ascii_uppercase(),
             // camelCase: the first word stays lower, later ones are capitalized
-            Case::Lower if i == 0 || !sep.is_empty() => w.clone(),
-            Case::Title | Case::Lower => title(w),
+            Case::Lower if index == 0 || !separator.is_empty() => word.clone(),
+            Case::Title | Case::Lower => title(word),
         })
         .collect::<Vec<_>>()
-        .join(sep)
+        .join(separator)
 }
 
-/// A rename cased like `case_src`, or a mixed-case report.
-fn kind_for(text: &str, range: Range<usize>, case_src: &str, to: &[String]) -> HitKind {
-    case_of(case_src).map_or(HitKind::MixedCase, |c| {
-        HitKind::Rename(render(text, range, c, to))
+/// A rename cased like `case_source`, or a mixed-case report.
+fn kind_for(text: &str, range: Range<usize>, case_source: &str, to: &[String]) -> HitKind {
+    case_of(case_source).map_or(HitKind::MixedCase, |case| {
+        HitKind::Rename(render(text, range, case, to))
     })
 }
 
@@ -189,31 +196,33 @@ fn kind_for(text: &str, range: Range<usize>, case_src: &str, to: &[String]) -> H
 #[must_use]
 pub fn find(text: &str, pairs: &[Pair], mode: Mode) -> Vec<Hit> {
     let lower = text.to_ascii_lowercase();
-    let segs = segments(text);
+    let segments = segments(text);
     let mut hits = Vec::new();
-    let mut i = 0;
-    'outer: while i < segs.len() {
-        for p in pairs {
-            let Some(win) = segs.get(i..i + p.from.len()) else {
+    let mut index = 0;
+    'outer: while index < segments.len() {
+        for pair in pairs {
+            let Some(window) = segments.get(index..index + pair.from.len()) else {
                 continue;
             };
-            let same = |(r, w): (&Range<usize>, &String)| lower.get(r.clone()) == Some(w.as_str());
-            if let (Some(first), Some(last)) = (win.first(), win.last())
-                && win.iter().zip(&p.from).all(same)
+            let same = |(range, word): (&Range<usize>, &String)| {
+                lower.get(range.clone()) == Some(word.as_str())
+            };
+            if let (Some(first), Some(last)) = (window.first(), window.last())
+                && window.iter().zip(&pair.from).all(same)
             {
-                let n = win.len();
+                let count = window.len();
                 let range = first.start..last.end;
                 let lead = text.get(first.clone()).unwrap_or_default();
-                let kind = kind_for(text, range.clone(), lead, &p.to);
+                let kind = kind_for(text, range.clone(), lead, &pair.to);
                 hits.push(Hit { range, kind });
-                i += n;
+                index += count;
                 continue 'outer;
             }
         }
-        i += 1;
+        index += 1;
     }
-    for p in pairs {
-        let needle = p.from.concat();
+    for pair in pairs {
+        let needle = pair.from.concat();
         if needle.is_empty() {
             continue;
         }
@@ -221,21 +230,21 @@ pub fn find(text: &str, pairs: &[Pair], mode: Mode) -> Vec<Hit> {
             let range = at..at + needle.len();
             if hits
                 .iter()
-                .any(|h| h.range.start < range.end && range.start < h.range.end)
+                .any(|hit| hit.range.start < range.end && range.start < hit.range.end)
             {
                 continue;
             }
             let kind = match mode {
                 Mode::Segment => HitKind::Possible,
                 Mode::Substring => {
-                    let src = text.get(range.clone()).unwrap_or_default();
-                    kind_for(text, range.clone(), src, &p.to)
+                    let source = text.get(range.clone()).unwrap_or_default();
+                    kind_for(text, range.clone(), source, &pair.to)
                 }
             };
             hits.push(Hit { range, kind });
         }
     }
-    hits.sort_by_key(|h| h.range.start);
+    hits.sort_by_key(|hit| hit.range.start);
     hits
 }
 
@@ -244,11 +253,11 @@ pub fn find(text: &str, pairs: &[Pair], mode: Mode) -> Vec<Hit> {
 pub fn apply(text: &str, hits: &[Hit]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
-    for h in hits {
-        if let HitKind::Rename(new) = &h.kind {
-            out.push_str(text.get(last..h.range.start).unwrap_or_default());
+    for hit in hits {
+        if let HitKind::Rename(new) = &hit.kind {
+            out.push_str(text.get(last..hit.range.start).unwrap_or_default());
             out.push_str(new);
-            last = h.range.end;
+            last = hit.range.end;
         }
     }
     out.push_str(text.get(last..).unwrap_or_default());
@@ -259,45 +268,54 @@ pub fn apply(text: &str, hits: &[Hit]) -> String {
 mod tests {
     use super::*;
 
-    fn r(text: &str, from: &str, to: &str, mode: Mode) -> String {
+    fn rename(text: &str, from: &str, to: &str, mode: Mode) -> String {
         apply(text, &find(text, &[Pair::new(from, to)], mode))
     }
     use Mode::*;
 
     #[test]
     fn segment_cases() {
-        assert_eq!(r("getBlaById", "bla", "hello", Segment), "getHelloById");
-        assert_eq!(r("BLA_MAX", "bla", "hello", Segment), "HELLO_MAX");
-        assert_eq!(r("bla", "bla", "hello", Segment), "hello");
-        assert_eq!(r("Bla", "bla", "hello", Segment), "Hello");
-        assert_eq!(r("XMLBlaParser", "bla", "hello", Segment), "XMLHelloParser");
-        assert_eq!(r("bla2go", "bla", "hello", Segment), "hello2go");
         assert_eq!(
-            r("// the bla handler", "bla", "hello", Segment),
+            rename("getBlaById", "bla", "hello", Segment),
+            "getHelloById"
+        );
+        assert_eq!(rename("BLA_MAX", "bla", "hello", Segment), "HELLO_MAX");
+        assert_eq!(rename("bla", "bla", "hello", Segment), "hello");
+        assert_eq!(rename("Bla", "bla", "hello", Segment), "Hello");
+        assert_eq!(
+            rename("XMLBlaParser", "bla", "hello", Segment),
+            "XMLHelloParser"
+        );
+        assert_eq!(rename("bla2go", "bla", "hello", Segment), "hello2go");
+        assert_eq!(
+            rename("// the bla handler", "bla", "hello", Segment),
             "// the hello handler"
         );
-        assert_eq!(r("acme/bla:1.0", "bla", "hello", Segment), "acme/hello:1.0");
+        assert_eq!(
+            rename("acme/bla:1.0", "bla", "hello", Segment),
+            "acme/hello:1.0"
+        );
     }
     #[test]
     fn possible_and_substring() {
-        let p = [Pair::new("bla", "hello")];
+        let pairs = [Pair::new("bla", "hello")];
         assert_eq!(
-            find("tabla", &p, Segment),
+            find("tabla", &pairs, Segment),
             vec![Hit {
                 range: 2..5,
                 kind: HitKind::Possible
             }]
         );
         assert_eq!(
-            find("Blazor", &p, Segment),
+            find("Blazor", &pairs, Segment),
             vec![Hit {
                 range: 0..3,
                 kind: HitKind::Possible
             }]
         );
-        assert_eq!(r("tabla", "bla", "hello", Substring), "tahello");
+        assert_eq!(rename("tabla", "bla", "hello", Substring), "tahello");
         assert_eq!(
-            find("xbLa", &p, Substring),
+            find("xbLa", &pairs, Substring),
             vec![Hit {
                 range: 1..4,
                 kind: HitKind::MixedCase
@@ -307,32 +325,38 @@ mod tests {
     #[test]
     fn multiword_target() {
         assert_eq!(
-            r("getBlaById", "bla", "hello world", Segment),
+            rename("getBlaById", "bla", "hello world", Segment),
             "getHelloWorldById"
         );
-        assert_eq!(r("bla_id", "bla", "hello world", Segment), "hello_world_id");
-        assert_eq!(r("BLA", "bla", "hello world", Segment), "HELLO_WORLD");
-        assert_eq!(r("bla-x", "bla", "hello world", Segment), "hello-world-x");
-        assert_eq!(r("bla", "bla", "hello world", Segment), "helloWorld");
+        assert_eq!(
+            rename("bla_id", "bla", "hello world", Segment),
+            "hello_world_id"
+        );
+        assert_eq!(rename("BLA", "bla", "hello world", Segment), "HELLO_WORLD");
+        assert_eq!(
+            rename("bla-x", "bla", "hello world", Segment),
+            "hello-world-x"
+        );
+        assert_eq!(rename("bla", "bla", "hello world", Segment), "helloWorld");
     }
     #[test]
     fn multiword_source() {
         assert_eq!(
-            r("userProfileId", "user profile", "account", Segment),
+            rename("userProfileId", "user profile", "account", Segment),
             "accountId"
         );
         assert_eq!(
-            r("USER_PROFILE", "user profile", "account", Segment),
+            rename("USER_PROFILE", "user profile", "account", Segment),
             "ACCOUNT"
         );
         assert_eq!(
-            r("user_profile", "user profile", "account", Segment),
+            rename("user_profile", "user profile", "account", Segment),
             "account"
         );
     }
     #[test]
     fn unicode_offsets() {
-        assert_eq!(r("café bla", "bla", "hello", Segment), "café hello");
+        assert_eq!(rename("café bla", "bla", "hello", Segment), "café hello");
     }
     #[test]
     fn reversed_pair() {
