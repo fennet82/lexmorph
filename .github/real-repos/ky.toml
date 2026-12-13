@@ -1,0 +1,8 @@
+# sindresorhus/ky: retry -> redo across the source, the tests and the type tests.
+# HTTP header names are protocol, not code: never renamed.
+keep = ["Retry-After", "retry-after", "rEtRy-AfTeR", "X-RateLimit-Retry-After"]
+[[words]]
+from = "retry"
+to = "redo"
+[files."{source,test,test-d}/**/*.ts"]
+kinds = ["function", "type", "variable", "parameter", "field", "comment", "string"]

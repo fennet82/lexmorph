@@ -1,0 +1,70 @@
+name: real repos
+
+# Renames a word across pinned open-source projects, runs their own build and tests on the
+# result, then renames back and requires the tree to be byte-identical to the original.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 4 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  round-trip:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: log
+            repo: rust-lang/log
+            commit: 38d4dd42bac93ebca745e1d5e935205275ae8861
+            setup: "true"
+            check: cargo test --all-targets --quiet
+          - name: ky
+            repo: sindresorhus/ky
+            commit: 1feef4d0774c3704a5bf1e36f3c9f4e10367b72a
+            setup: npm install --ignore-scripts --no-audit --no-fund # ky commits no lockfile
+            # browser.ts needs Playwright browsers; timing tests flake at full concurrency
+            check: >-
+              npx tsc --noEmit && npm run build && npx tsc --project tsconfig.test.json
+              && npx ava --timeout=60s --concurrency=2 $(ls test/*.ts | grep -v browser)
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.commit }}
+          path: project
+
+      - name: Install Rust
+        run: rustup toolchain install # the version pinned in rust-toolchain.toml
+
+      - name: Build lexmorph
+        # Cargo reports where the binary is; never guess target/ paths.
+        run: |
+          bin=$(cargo build --release --locked -p lexmorph --message-format=json-render-diagnostics \
+            | jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable')
+          echo "LEXMORPH=$bin" >> "$GITHUB_ENV"
+          cp ".github/real-repos/${{ matrix.name }}.toml" project/lexmorph.toml
+
+      - name: Set up the project
+        working-directory: project
+        run: ${{ matrix.setup }}
+
+      - name: Rename
+        working-directory: project
+        run: '"$LEXMORPH" run . --write'
+
+      - name: Build and test the renamed project
+        working-directory: project
+        run: ${{ matrix.check }}
+
+      - name: Rename back; the tree must match the original
+        working-directory: project
+        run: |
+          "$LEXMORPH" run . --reverse --write
+          git diff --exit-code

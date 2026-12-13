@@ -1,0 +1,6 @@
+# rust-lang/log: logger -> sink across the crate, its tests and its macros.
+[[words]]
+from = "logger"
+to = "sink"
+[files."**/*.rs"]
+kinds = ["function", "type", "variable", "parameter", "field", "comment"]
