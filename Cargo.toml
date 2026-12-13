@@ -55,5 +55,7 @@ tree-sitter-yaml = "0.7.2"
 thiserror = "2.0.21"
 
 [dev-dependencies]
+assert_cmd = "2.2.2"
+predicates = "3.1.4"
 tempfile = "3.27.0"
 

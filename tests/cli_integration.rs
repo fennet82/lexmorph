@@ -1,7 +1,8 @@
+use assert_cmd::cargo_bin_cmd;
+use predicates::prelude::*;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 fn fixture(lang: &str, side: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -30,7 +31,7 @@ fn copy_fixture(lang: &str, side: &str) -> tempfile::TempDir {
 }
 
 fn lexmorph(dir: &Path, args: &[&str]) -> (i32, String) {
-    let o = Command::new(env!("CARGO_BIN_EXE_lexmorph"))
+    let o = cargo_bin_cmd!("lexmorph")
         .args(args)
         .current_dir(dir)
         .env("NO_COLOR", "1")
@@ -145,7 +146,7 @@ fn json_with_verify_stays_valid_json() {
     let cfg = d.path().join("lexmorph.toml");
     let s = fs::read_to_string(&cfg).unwrap() + "verify = \"echo noise\"\n";
     fs::write(&cfg, s).unwrap();
-    let o = Command::new(env!("CARGO_BIN_EXE_lexmorph"))
+    let o = cargo_bin_cmd!("lexmorph")
         .args(["run", "--write", "--format", "json"])
         .current_dir(d.path())
         .output()
@@ -204,7 +205,7 @@ fn yaml_fixture() {
 
 #[test]
 fn languages_lists_json() {
-    let o = Command::new(env!("CARGO_BIN_EXE_lexmorph"))
+    let o = cargo_bin_cmd!("lexmorph")
         .args(["languages", "--format", "json"])
         .output()
         .unwrap();
@@ -344,4 +345,57 @@ fn skill_config_template_parses() {
     fs::write(d.path().join("lexmorph.toml"), toml).unwrap();
     let (code, out) = lexmorph(d.path(), &["run"]);
     assert_eq!(code, 0, "{out}");
+}
+
+#[test]
+fn config_error_goes_to_stderr_with_exit_2() {
+    let d = tempfile::tempdir().unwrap();
+    cargo_bin_cmd!("lexmorph")
+        .arg("run")
+        .current_dir(d.path())
+        .assert()
+        .code(2)
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains("lexmorph.toml"));
+}
+
+#[test]
+fn json_stdout_is_only_json() {
+    let d = copy_fixture("ts", "input");
+    let out = cargo_bin_cmd!("lexmorph")
+        .args(["run", "--format", "json"])
+        .current_dir(d.path())
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    serde_json::from_slice::<serde_json::Value>(&out).unwrap();
+}
+
+#[test]
+fn env_vars_set_config_and_format() {
+    let d = copy_fixture("ts", "input");
+    fs::rename(d.path().join("lexmorph.toml"), d.path().join("other.toml")).unwrap();
+    cargo_bin_cmd!("lexmorph")
+        .arg("run")
+        .current_dir(d.path())
+        .env("LEXMORPH_CONFIG", "other.toml")
+        .env("LEXMORPH_FORMAT", "json")
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with("{\"findings\""));
+}
+
+#[test]
+fn help_lists_commands() {
+    cargo_bin_cmd!("lexmorph")
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("run")
+                .and(predicate::str::contains("lint"))
+                .and(predicate::str::contains("languages")),
+        );
 }
