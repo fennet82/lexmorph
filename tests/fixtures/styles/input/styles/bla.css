@@ -1,0 +1,4 @@
+/* bla theme */
+:root { --bla-color: #333; }
+.bla-card { color: var(--bla-color); }
+#bla-root .bla-card:hover { opacity: 0.5; }

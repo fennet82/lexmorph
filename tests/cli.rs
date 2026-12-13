@@ -259,3 +259,8 @@ fn hcl_rename_is_contract() {
 fn docker_fixture() {
     fixture_round_trip("docker", &[]);
 }
+
+#[test]
+fn styles_fixture() {
+    fixture_round_trip("styles", &["import"]);
+}

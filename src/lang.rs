@@ -61,6 +61,9 @@ pub static LANGS: &[LangSpec] = &[
     lang!("dart", ["dart"], [], [], None, tree_sitter_dart::LANGUAGE, "dart.scm"),
     lang!("lua", ["lua"], [], [], None, tree_sitter_lua::LANGUAGE, "lua.scm"),
     lang!("elixir", ["ex", "exs"], [], [], None, tree_sitter_elixir::LANGUAGE, "elixir.scm"),
+    lang!("css", ["css"], [], [], None, tree_sitter_css::LANGUAGE, "css.scm"),
+    lang!("scss", ["scss"], [], [], None, SCSS, "scss.scm"),
+    lang!("less", ["less"], [], [], None, LESS, "less.scm"),
     lang!("dockerfile", ["dockerfile"], ["Dockerfile"], ["Dockerfile."], None, DOCKERFILE, "dockerfile.scm"),
 ];
 

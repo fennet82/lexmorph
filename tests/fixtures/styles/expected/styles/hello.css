@@ -1,0 +1,4 @@
+/* hello theme */
+:root { --hello-color: #333; }
+.hello-card { color: var(--hello-color); }
+#hello-root .hello-card:hover { opacity: 0.5; }
