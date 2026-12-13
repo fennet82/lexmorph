@@ -61,7 +61,21 @@ pub static LANGS: &[LangSpec] = &[
     lang!("dart", ["dart"], [], [], None, tree_sitter_dart::LANGUAGE, "dart.scm"),
     lang!("lua", ["lua"], [], [], None, tree_sitter_lua::LANGUAGE, "lua.scm"),
     lang!("elixir", ["ex", "exs"], [], [], None, tree_sitter_elixir::LANGUAGE, "elixir.scm"),
+    lang!("dockerfile", ["dockerfile"], ["Dockerfile"], ["Dockerfile."], None, DOCKERFILE, "dockerfile.scm"),
 ];
+
+// grammars compiled by build.rs from grammars/
+unsafe extern "C" {
+    fn tree_sitter_scss() -> *const ();
+    fn tree_sitter_less() -> *const ();
+    fn tree_sitter_dockerfile() -> *const ();
+}
+const SCSS: tree_sitter_language::LanguageFn =
+    unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_scss) };
+const LESS: tree_sitter_language::LanguageFn =
+    unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_less) };
+const DOCKERFILE: tree_sitter_language::LanguageFn =
+    unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_dockerfile) };
 
 static QUERIES: LazyLock<Vec<OnceLock<Query>>> =
     LazyLock::new(|| LANGS.iter().map(|_| OnceLock::new()).collect());
@@ -131,5 +145,7 @@ mod tests {
         assert_eq!(name(".env"), Some("dotenv"));
         assert_eq!(name("app/.env.production"), Some("dotenv"));
         assert_eq!(name("Gemfile"), Some("ruby"));
+        assert_eq!(name("Dockerfile"), Some("dockerfile"));
+        assert_eq!(name("docker/Dockerfile.prod"), Some("dockerfile"));
     }
 }

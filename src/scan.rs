@@ -62,7 +62,7 @@ fn cap_of(name: &str) -> Cap {
     match name.split_once('.') {
         Some(("def", k)) => Cap::Def(kind_of(k)),
         Some(("text", k)) => Cap::Text(kind_of(k)),
-        _ if name == "name" => Cap::Name,
+        _ if name == "name" || name == "name.value" => Cap::Name,
         _ if name == "import" => Cap::Import,
         _ if name == "include" => Cap::Include,
         _ => panic!("unknown query capture @{name}"),
@@ -168,7 +168,13 @@ fn scan_file(
     use streaming_iterator::StreamingIterator;
     while let Some(m) = it.next() {
         for c in m.captures() {
-            let r = c.node.byte_range();
+            let mut r = c.node.byte_range();
+            let name = names[c.index as usize];
+            if name == "name.value" {
+                // `--from=stage`: only the part after `=` is the name
+                let eq = fs.src[r.clone()].find('=').map_or(0, |i| i + 1);
+                r.start += eq;
+            }
             let t = fs.src[r.clone()].as_bytes();
             if !words.iter().any(|w| {
                 t.windows(w.len())
@@ -176,7 +182,6 @@ fn scan_file(
             }) {
                 continue;
             }
-            let name = names[c.index as usize];
             if name.starts_with('_') {
                 continue; // predicate helper, e.g. @_m in (#eq? @_m "require")
             }

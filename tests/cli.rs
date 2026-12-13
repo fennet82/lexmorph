@@ -254,3 +254,8 @@ fn hcl_rename_is_contract() {
         "{out}"
     );
 }
+
+#[test]
+fn docker_fixture() {
+    fixture_round_trip("docker", &[]);
+}

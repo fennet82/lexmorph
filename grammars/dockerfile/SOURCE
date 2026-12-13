@@ -1,0 +1,5 @@
+crate: tree-sitter-dockerfile 0.2.0
+repository: https://github.com/camdencheek/tree-sitter-dockerfile
+license: MIT
+files: src/parser.c, src/scanner.c, src/tree_sitter/parser.h (unmodified)
+reason: the published crate targets an older tree-sitter; we compile the generated parser (ABI 14) ourselves
