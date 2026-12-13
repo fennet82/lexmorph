@@ -1,0 +1,6 @@
+[[words]]
+from = "bla"
+to = "hello"
+
+[files."**/*.{rb,sh,tf,scala,dart,lua,ex}"]
+kinds = ["function", "type", "variable", "parameter", "field", "label", "comment", "file"]

@@ -176,7 +176,11 @@ fn scan_file(
             }) {
                 continue;
             }
-            let cap = cap_of(names[c.index as usize]);
+            let name = names[c.index as usize];
+            if name.starts_with('_') {
+                continue; // predicate helper, e.g. @_m in (#eq? @_m "require")
+            }
+            let cap = cap_of(name);
             let better = match best.get(&r) {
                 None => true,
                 Some(&(old, idx)) => {

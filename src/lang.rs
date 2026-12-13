@@ -54,6 +54,13 @@ pub static LANGS: &[LangSpec] = &[
     lang!("kotlin", ["kt", "kts"], [], [], None, tree_sitter_kotlin_ng::LANGUAGE, "kotlin.scm"),
     lang!("swift", ["swift"], [], [], None, tree_sitter_swift::LANGUAGE, "swift.scm"),
     lang!("php", ["php"], [], [], None, tree_sitter_php::LANGUAGE_PHP, "php.scm"),
+    lang!("ruby", ["rb", "rake"], ["Gemfile", "Rakefile"], [], None, tree_sitter_ruby::LANGUAGE, "ruby.scm"),
+    lang!("bash", ["sh", "bash", "zsh"], [], [], None, tree_sitter_bash::LANGUAGE, "bash.scm"),
+    lang!("hcl", ["tf", "tfvars", "hcl"], [], [], Some("infrastructure state"), tree_sitter_hcl::LANGUAGE, "hcl.scm"),
+    lang!("scala", ["scala", "sc"], [], [], None, tree_sitter_scala::LANGUAGE, "scala.scm"),
+    lang!("dart", ["dart"], [], [], None, tree_sitter_dart::LANGUAGE, "dart.scm"),
+    lang!("lua", ["lua"], [], [], None, tree_sitter_lua::LANGUAGE, "lua.scm"),
+    lang!("elixir", ["ex", "exs"], [], [], None, tree_sitter_elixir::LANGUAGE, "elixir.scm"),
 ];
 
 static QUERIES: LazyLock<Vec<OnceLock<Query>>> =
@@ -123,5 +130,6 @@ mod tests {
         assert_eq!(name("x.unknown"), None);
         assert_eq!(name(".env"), Some("dotenv"));
         assert_eq!(name("app/.env.production"), Some("dotenv"));
+        assert_eq!(name("Gemfile"), Some("ruby"));
     }
 }

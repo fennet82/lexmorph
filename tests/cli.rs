@@ -240,3 +240,17 @@ fn data_fixture() {
 fn code_a_fixture() {
     fixture_round_trip("code-a", &["import"]);
 }
+
+#[test]
+fn code_b_fixture() {
+    fixture_round_trip("code-b", &["import"]);
+}
+
+#[test]
+fn hcl_rename_is_contract() {
+    let (_, out) = lexmorph(copy_fixture("code-b", "input").path(), &["run"]);
+    assert!(
+        out.contains("contract") && out.contains("infrastructure state"),
+        "{out}"
+    );
+}

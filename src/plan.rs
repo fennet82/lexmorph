@@ -168,6 +168,14 @@ pub fn build(p: &Project, cfg: &Config) -> Plan {
                 }
             }
         }
+        // renames in contract languages change something outside the repo
+        if let Some(what) = crate::lang::Lang::from_path(&s.rel).and_then(|l| l.spec().contract) {
+            let edits = plan.edits.get(&s.rel).cloned().unwrap_or_default();
+            for e in edits.iter().filter(|e| !matches!(e.kind, Kind::Comment | Kind::Text)) {
+                let msg = format!("renaming \"{}\" changes a {what} contract", e.old);
+                warn(&mut plan, &s.rel, s.line_col(e.range.start), "contract", msg);
+            }
+        }
         plan
     }).collect();
     let mut plan = Plan {
@@ -179,6 +187,19 @@ pub fn build(p: &Project, cfg: &Config) -> Plan {
     for f in per_file {
         plan.edits.extend(f.edits);
         plan.findings.extend(f.findings);
+    }
+    for (old, new) in &plan.files {
+        let what = crate::lang::Lang::from_path(old).and_then(|l| l.spec().contract);
+        if let Some(what) = what.filter(|_| old.file_name() != new.file_name()) {
+            plan.findings.push(Finding {
+                path: old.clone(),
+                line: 0,
+                col: 0,
+                severity: Severity::Warning,
+                code: "contract",
+                message: format!("renaming this file changes a {what} contract"),
+            });
+        }
     }
     for edits in plan.edits.values_mut() {
         edits.sort_by_key(|e| e.range.start);
