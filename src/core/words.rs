@@ -81,26 +81,27 @@ fn segments(text: &str) -> Vec<Range<usize>> {
     let b = text.as_bytes();
     let mut out = Vec::new();
     let mut start: Option<usize> = None;
-    for i in 0..b.len() {
-        let c = b[i];
+    let mut prev: Option<u8> = None;
+    for (i, &c) in b.iter().enumerate() {
+        let p = prev.replace(c);
         if !c.is_ascii_alphanumeric() {
             if let Some(s) = start.take() {
                 out.push(s..i);
             }
             continue;
         }
-        if let Some(s) = start {
-            let p = b[i - 1];
-            let next_lower = b.get(i + 1).is_some_and(u8::is_ascii_lowercase);
-            let split = (p.is_ascii_lowercase() && c.is_ascii_uppercase())
-                || (p.is_ascii_uppercase() && c.is_ascii_uppercase() && next_lower)
-                || (p.is_ascii_alphabetic() != c.is_ascii_alphabetic());
-            if split {
-                out.push(s..i);
-                start = Some(i);
+        match (start, p) {
+            (Some(s), Some(p)) => {
+                let next_lower = b.get(i + 1).is_some_and(u8::is_ascii_lowercase);
+                let split = (p.is_ascii_lowercase() && c.is_ascii_uppercase())
+                    || (p.is_ascii_uppercase() && c.is_ascii_uppercase() && next_lower)
+                    || (p.is_ascii_alphabetic() != c.is_ascii_alphabetic());
+                if split {
+                    out.push(s..i);
+                    start = Some(i);
+                }
             }
-        } else {
-            start = Some(i);
+            _ => start = Some(i),
         }
     }
     if let Some(s) = start {
@@ -114,11 +115,15 @@ pub fn token(text: &str, r: Range<usize>) -> Range<usize> {
     let b = text.as_bytes();
     let ok = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'-';
     let mut s = r.start;
-    while s > 0 && ok(b[s - 1]) {
+    while s
+        .checked_sub(1)
+        .and_then(|i| b.get(i))
+        .is_some_and(|&c| ok(c))
+    {
         s -= 1;
     }
     let mut e = r.end;
-    while e < b.len() && ok(b[e]) {
+    while b.get(e).is_some_and(|&c| ok(c)) {
         e += 1;
     }
     s..e
@@ -167,13 +172,17 @@ pub fn find(text: &str, pairs: &[Pair], mode: Mode) -> Vec<Hit> {
     let mut i = 0;
     'outer: while i < segs.len() {
         for p in pairs {
-            let n = p.from.len();
-            if n > 0
-                && i + n <= segs.len()
-                && (0..n).all(|k| lower[segs[i + k].clone()] == p.from[k])
+            let Some(win) = segs.get(i..i + p.from.len()) else {
+                continue;
+            };
+            let same = |(r, w): (&Range<usize>, &String)| lower.get(r.clone()) == Some(w.as_str());
+            if let (Some(first), Some(last)) = (win.first(), win.last())
+                && win.iter().zip(&p.from).all(same)
             {
-                let range = segs[i].start..segs[i + n - 1].end;
-                let kind = kind_for(text, range.clone(), &text[segs[i].clone()], &p.to);
+                let n = win.len();
+                let range = first.start..last.end;
+                let lead = text.get(first.clone()).unwrap_or_default();
+                let kind = kind_for(text, range.clone(), lead, &p.to);
                 hits.push(Hit { range, kind });
                 i += n;
                 continue 'outer;

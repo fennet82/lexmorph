@@ -1,5 +1,5 @@
 use crate::config::{Config, Kind};
-use crate::core::plan::{Finding, Severity};
+use crate::core::plan::{Code, Finding, Severity};
 use crate::core::scan::Project;
 use crate::core::words::{HitKind, Mode, find};
 use std::collections::BTreeMap;
@@ -26,7 +26,7 @@ fn moved(path: &Path, dirs: &BTreeMap<PathBuf, String>) -> PathBuf {
     new
 }
 
-fn finding(path: &Path, severity: Severity, code: &'static str, message: String) -> Finding {
+fn finding(path: &Path, severity: Severity, code: Code, message: String) -> Finding {
     Finding {
         path: path.to_path_buf(),
         line: 0,
@@ -46,8 +46,10 @@ pub fn plan_renames(
     Vec<Finding>,
 ) {
     let mut findings = Vec::new();
-    let folder_on =
-        |r: &Option<usize>| r.is_some_and(|r| cfg.rules[r].kinds.contains(&Kind::Folder));
+    let folder_on = |r: &Option<usize>| {
+        r.and_then(|r| cfg.rules.get(r))
+            .is_some_and(|r| r.kinds.contains(&Kind::Folder))
+    };
     let keep = |path: &Path| {
         cfg.keep
             .contains(&path.to_string_lossy().replace('\\', "/"))
@@ -82,14 +84,14 @@ pub fn plan_renames(
                     "folder \"{}\" contains files outside the configured globs; not renamed",
                     dir.display()
                 );
-                findings.push(finding(dir, Severity::Warning, "folder-scope", msg));
+                findings.push(finding(dir, Severity::Warning, Code::FolderScope, msg));
             }
             continue;
         }
         let new = moved(dir.parent().unwrap_or(Path::new("")), &dir_names).join(&new_name);
         if p.root.join(&new).exists() {
             let msg = format!("cannot rename to \"{}\": it already exists", new.display());
-            findings.push(finding(dir, Severity::Error, "target-exists", msg));
+            findings.push(finding(dir, Severity::Error, Code::TargetExists, msg));
             continue;
         }
         dir_names.insert(dir.to_path_buf(), new_name);
@@ -99,8 +101,9 @@ pub fn plan_renames(
     let mut files = BTreeMap::new();
     let mut taken = std::collections::HashSet::new();
     for (rel, rule) in &p.files {
-        let Some(r) = rule else { continue };
-        let rule = &cfg.rules[*r];
+        let Some(rule) = rule.and_then(|r| cfg.rules.get(r)) else {
+            continue;
+        };
         let Some(name) = rel.file_name() else {
             continue;
         };
@@ -116,7 +119,7 @@ pub fn plan_renames(
         }
         if (own.is_some() && p.root.join(&new).exists()) || !taken.insert(new.clone()) {
             let msg = format!("cannot rename to \"{}\": it already exists", new.display());
-            findings.push(finding(rel, Severity::Error, "target-exists", msg));
+            findings.push(finding(rel, Severity::Error, Code::TargetExists, msg));
             continue;
         }
         files.insert(rel.clone(), new);
@@ -254,7 +257,7 @@ mod tests {
         let (files, _, findings) = plan_renames(&p, &c);
         assert!(files.is_empty());
         assert_eq!(
-            (findings[0].code, findings[0].severity),
+            (findings[0].code.as_str(), findings[0].severity),
             ("target-exists", Severity::Error)
         );
     }

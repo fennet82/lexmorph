@@ -45,7 +45,7 @@ pub fn run(common: &Common, mode: Mode, write: bool, io: &mut Output) -> Result<
         verify = apply::verify(&project, &cfg, &plan);
     }
     match common.format {
-        Format::Json => writeln!(io.out, "{}", report::json(&plan, &findings, &verify))?,
+        Format::Json => writeln!(io.out, "{}", report::json(&plan, &findings, &verify)?)?,
         Format::Pretty => {
             let preview = mode == Mode::Run && !write;
             let text = report::pretty(&project, &plan, &findings, preview, io.color);

@@ -9,6 +9,8 @@ pub enum Error {
     /// Reading or writing the project or the terminal failed.
     #[error("{0}")]
     Io(#[from] std::io::Error),
+    #[error("cannot write JSON: {0}")]
+    Json(#[from] serde_json::Error),
 }
 
 impl Error {
@@ -16,7 +18,7 @@ impl Error {
     pub fn exit_code(&self) -> ExitCode {
         match self {
             Error::Config(_) => ExitCode::from(2),
-            Error::Io(_) => ExitCode::from(1),
+            Error::Io(_) | Error::Json(_) => ExitCode::from(1),
         }
     }
 }

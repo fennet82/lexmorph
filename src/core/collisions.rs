@@ -1,5 +1,5 @@
 use crate::config::Config;
-use crate::core::plan::{Edit, Finding, Plan, Severity, build};
+use crate::core::plan::{Code, Edit, Finding, Plan, Severity, build};
 use crate::core::scan::{Cap, Project};
 use crate::core::words::token;
 use std::ops::Range;
@@ -20,14 +20,15 @@ pub fn collisions(p: &Project, cfg: &Config, plan: &Plan) -> Vec<Finding> {
                 line,
                 col,
                 severity: Severity::Error,
-                code: "collision",
+                code: Code::Collision,
                 message,
             });
         }
     };
     for (path, edits) in &rev.edits {
+        let Some(s) = p.scan(path) else { continue };
         for e in edits {
-            push(&mut out, p.scan(path), e.range.start);
+            push(&mut out, s, e.range.start);
         }
     }
     use rayon::prelude::*;
@@ -36,11 +37,9 @@ pub fn collisions(p: &Project, cfg: &Config, plan: &Plan) -> Vec<Finding> {
     let edits_in = |s: &crate::core::scan::FileScan, r: &Range<usize>| -> &[Edit] {
         let all = plan.edits.get(&s.rel).map(Vec::as_slice).unwrap_or(&[]);
         let from = all.partition_point(|e| e.range.start < r.start);
-        let n = all[from..]
-            .iter()
-            .take_while(|e| e.range.end <= r.end)
-            .count();
-        &all[from..from + n]
+        let rest = all.get(from..).unwrap_or_default();
+        let n = rest.iter().take_while(|e| e.range.end <= r.end).count();
+        rest.get(..n).unwrap_or_default()
     };
     // every identifier text forward would produce
     let produced: std::collections::HashSet<String> = p
@@ -101,7 +100,7 @@ pub fn collisions(p: &Project, cfg: &Config, plan: &Plan) -> Vec<Finding> {
             line: 0,
             col: 0,
             severity: Severity::Error,
-            code: "collision",
+            code: Code::Collision,
             message,
         });
     }
@@ -112,7 +111,7 @@ pub fn collisions(p: &Project, cfg: &Config, plan: &Plan) -> Vec<Finding> {
 pub fn lint_findings(p: &Project, plan: &Plan) -> Vec<Finding> {
     let mut out = Vec::new();
     for (path, edits) in &plan.edits {
-        let s = p.scan(path);
+        let Some(s) = p.scan(path) else { continue };
         for e in edits {
             let (line, col) = s.line_col(e.range.start);
             let message = format!("\"{}\" → \"{}\" ({})", e.old, e.new, e.kind.as_str());
@@ -121,7 +120,7 @@ pub fn lint_findings(p: &Project, plan: &Plan) -> Vec<Finding> {
                 line,
                 col,
                 severity: Severity::Error,
-                code: "rename",
+                code: Code::Rename,
                 message,
             });
         }
@@ -133,7 +132,7 @@ pub fn lint_findings(p: &Project, plan: &Plan) -> Vec<Finding> {
             line: 0,
             col: 0,
             severity: Severity::Error,
-            code: "rename",
+            code: Code::Rename,
             message,
         });
     }
@@ -155,7 +154,13 @@ mod tests {
         let pl = build(&p, &c);
         let f = collisions(&p, &c, &pl);
         assert_eq!(
-            (f.len(), f[0].line, f[0].col, f[0].code, f[0].severity),
+            (
+                f.len(),
+                f[0].line,
+                f[0].col,
+                f[0].code.as_str(),
+                f[0].severity
+            ),
             (1, 1, 7, "collision", Severity::Error)
         );
     }

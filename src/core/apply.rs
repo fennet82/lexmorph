@@ -6,8 +6,8 @@ use std::fs;
 
 pub fn write(p: &Project, plan: &Plan) -> std::io::Result<()> {
     for (path, edits) in &plan.edits {
-        let src = &p.scan(path).src;
-        fs::write(p.root.join(path), apply_edits(src, edits))?;
+        let Some(s) = p.scan(path) else { continue };
+        fs::write(p.root.join(path), apply_edits(&s.src, edits))?;
     }
     for (old, new) in &plan.files {
         let to = p.root.join(new);
@@ -34,12 +34,17 @@ pub fn verify(p: &Project, cfg: &Config, plan: &Plan) -> Vec<(String, bool)> {
     let mut seen = BTreeSet::new();
     touched
         .into_iter()
-        .filter_map(|r| cfg.rules[r].verify.clone())
+        .filter_map(|r| cfg.rules.get(r).and_then(|rule| rule.verify.clone()))
         .filter(|cmd| seen.insert(cmd.clone()))
         .map(|cmd| {
             // child stdout goes to stderr so `--format json` stdout stays parseable
-            let ok = std::process::Command::new("sh")
-                .arg("-c")
+            let (shell, flag) = if cfg!(windows) {
+                ("cmd", "/C")
+            } else {
+                ("sh", "-c")
+            };
+            let ok = std::process::Command::new(shell)
+                .arg(flag)
                 .arg(&cmd)
                 .current_dir(&p.root)
                 .stdout(std::io::stderr())

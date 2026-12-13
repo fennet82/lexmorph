@@ -19,12 +19,22 @@ pub struct Occ {
     pub cap: Cap,
 }
 
+/// Why a file in scope was skipped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Problem {
+    Unreadable,
+    NotUtf8,
+    ParseError,
+    /// lexmorph could not load the language's grammar or query (a bug)
+    Grammar,
+}
+
 pub struct FileScan {
     pub rel: PathBuf,
     pub rule: usize,
     pub src: String,
     pub occs: Vec<Occ>,
-    pub problem: Option<&'static str>,
+    pub problem: Option<Problem>,
     /// Embedded regions skipped for syntax errors: (offset, language name)
     pub skipped: Vec<(usize, &'static str)>,
     lines: std::sync::OnceLock<Vec<usize>>,
@@ -39,7 +49,13 @@ impl FileScan {
                 .collect()
         });
         let line = lines.partition_point(|&start| start <= offset);
-        (line, self.src[lines[line - 1]..offset].chars().count() + 1)
+        let start = line
+            .checked_sub(1)
+            .and_then(|i| lines.get(i))
+            .copied()
+            .unwrap_or(0);
+        let col = self.src.get(start..offset).map_or(0, |t| t.chars().count());
+        (line, col + 1)
     }
 }
 
@@ -52,8 +68,8 @@ pub struct Project {
 
 impl Project {
     /// The scan of an in-scope file.
-    pub fn scan(&self, rel: &Path) -> &FileScan {
-        &self.scans[self.index[rel]]
+    pub fn scan(&self, rel: &Path) -> Option<&FileScan> {
+        self.index.get(rel).and_then(|&i| self.scans.get(i))
     }
 }
 
@@ -86,11 +102,11 @@ fn scan_file(
         return fs;
     };
     let Ok(bytes) = std::fs::read(root.join(rel)) else {
-        fs.problem = Some("not-utf8");
+        fs.problem = Some(Problem::Unreadable);
         return fs;
     };
     let Ok(src) = String::from_utf8(bytes) else {
-        fs.problem = Some("not-utf8");
+        fs.problem = Some(Problem::NotUtf8);
         return fs;
     };
     fs.src = src;
@@ -102,22 +118,19 @@ fn scan_file(
     if !has_word(&fs.src) {
         return fs;
     }
-    let mut best = capture::Best::default();
-    if capture::collect(
+    let mut c = capture::Collector {
         parser,
-        lang,
-        &fs.src,
-        None,
+        src: &fs.src,
         words,
-        &mut best,
-        &mut fs.skipped,
-        0,
-    )
-    .is_err()
-    {
-        fs.problem = Some("parse-error");
+        best: capture::Best::default(),
+        skipped: Vec::new(),
+    };
+    if let Err(p) = c.collect(lang, None, 0) {
+        fs.problem = Some(p);
         return fs;
     }
+    let (best, skipped) = (c.best, c.skipped);
+    fs.skipped = skipped;
     let mut occs: Vec<Occ> = best
         .into_iter()
         .map(|(range, (cap, _))| Occ { range, cap })
@@ -126,10 +139,10 @@ fn scan_file(
     // drop partial overlaps, keeping the higher priority
     let mut kept: Vec<Occ> = Vec::with_capacity(occs.len());
     for o in occs {
-        match kept.last() {
+        match kept.last_mut() {
             Some(l) if o.range.start < l.range.end => {
                 if capture::priority(o.cap) > capture::priority(l.cap) {
-                    *kept.last_mut().unwrap() = o;
+                    *l = o;
                 }
             }
             _ => kept.push(o),
@@ -262,13 +275,13 @@ mod tests {
     #[test]
     fn parse_error_flagged() {
         let s = scan_one("a.ts", b"const bla = ;");
-        assert_eq!((s.problem, s.occs.len()), (Some("parse-error"), 0));
+        assert_eq!((s.problem, s.occs.len()), (Some(Problem::ParseError), 0));
     }
     #[test]
     fn non_utf8_is_skipped() {
         assert_eq!(
             scan_one("a.ts", &[0xff, b'b', b'l', b'a']).problem,
-            Some("not-utf8")
+            Some(Problem::NotUtf8)
         );
     }
 }

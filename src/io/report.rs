@@ -7,7 +7,9 @@ pub fn pretty(p: &Project, plan: &Plan, findings: &[Finding], diff: bool, color:
     let mut out = String::new();
     if diff {
         for (path, edits) in &plan.edits {
-            let src = &p.scan(path).src;
+            let Some(src) = p.scan(path).map(|s| &s.src) else {
+                continue;
+            };
             let new_path = plan.files.get(path).unwrap_or(path);
             let new = apply_edits(src, edits);
             let d = similar::TextDiff::from_lines(src.as_str(), new.as_str());
@@ -107,7 +109,11 @@ pub fn pretty(p: &Project, plan: &Plan, findings: &[Finding], diff: bool, color:
     out
 }
 
-pub fn json(plan: &Plan, findings: &[Finding], verify: &[(String, bool)]) -> String {
+pub fn json(
+    plan: &Plan,
+    findings: &[Finding],
+    verify: &[(String, bool)],
+) -> serde_json::Result<String> {
     #[derive(serde::Serialize)]
     struct Verify<'a> {
         cmd: &'a str,
@@ -132,23 +138,23 @@ pub fn json(plan: &Plan, findings: &[Finding], verify: &[(String, bool)]) -> Str
         files: &plan.files,
         folders: &plan.folders,
     };
-    serde_json::to_string(&out).expect("plan serializes")
+    serde_json::to_string(&out)
 }
 
 /// Supported languages, for people (`pretty`) and for tooling (`json`).
-pub fn languages(json: bool) -> String {
-    use crate::core::lang::{LANGS, Lang, injects, kinds};
-    let rows: Vec<_> = (0..LANGS.len())
-        .map(|i| {
-            let s = Lang(i).spec();
+pub fn languages(json: bool) -> serde_json::Result<String> {
+    use crate::core::lang::{Lang, injects, kinds};
+    let rows: Vec<_> = Lang::all()
+        .map(|l| {
+            let s = l.spec();
             let files: Vec<String> = s
                 .files
                 .iter()
                 .map(|f| f.to_string())
                 .chain(s.prefixes.iter().map(|p| format!("{p}*")))
                 .collect();
-            let kinds: Vec<&str> = kinds(Lang(i)).into_iter().map(|k| k.as_str()).collect();
-            (s, files, kinds, injects(Lang(i)))
+            let kinds: Vec<&str> = kinds(l).into_iter().map(|k| k.as_str()).collect();
+            (s, files, kinds, injects(l))
         })
         .collect();
     if json {
@@ -158,7 +164,7 @@ pub fn languages(json: bool) -> String {
                 serde_json::json!({ "name": s.name, "extensions": s.exts, "files": files, "kinds": kinds, "contract": s.contract, "injects": injects })
             })
             .collect();
-        return serde_json::to_string_pretty(&v).expect("serializes") + "\n";
+        return serde_json::to_string_pretty(&v).map(|s| s + "\n");
     }
     let mut out = String::new();
     for (s, files, kinds, injects) in rows {
@@ -188,5 +194,5 @@ pub fn languages(json: bool) -> String {
             kinds.join(" ")
         );
     }
-    out
+    Ok(out)
 }

@@ -37,6 +37,6 @@ pub fn out(p: &Project, plan: &Plan, f: &str) -> String {
 pub fn codes(plan: &Plan) -> Vec<(usize, usize, &str)> {
     plan.findings
         .iter()
-        .map(|f| (f.line, f.col, f.code))
+        .map(|f| (f.line, f.col, f.code.as_str()))
         .collect()
 }

@@ -1,5 +1,5 @@
 use crate::config::{Config, Kind};
-use crate::core::scan::{Cap, Project};
+use crate::core::scan::{Cap, Problem, Project};
 use crate::core::words::{HitKind, find, token};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -13,13 +13,66 @@ pub enum Severity {
     Warning,
 }
 
+/// What a finding is about. Serialized and printed in kebab-case (`target-exists`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Code {
+    Collision,
+    TargetExists,
+    External,
+    Import,
+    Ambiguous,
+    Possible,
+    MixedCase,
+    Contract,
+    FolderScope,
+    ParseError,
+    NotUtf8,
+    Unreadable,
+    Internal,
+    Rename,
+}
+
+impl Code {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Code::Collision => "collision",
+            Code::TargetExists => "target-exists",
+            Code::External => "external",
+            Code::Import => "import",
+            Code::Ambiguous => "ambiguous",
+            Code::Possible => "possible",
+            Code::MixedCase => "mixed-case",
+            Code::Contract => "contract",
+            Code::FolderScope => "folder-scope",
+            Code::ParseError => "parse-error",
+            Code::NotUtf8 => "not-utf8",
+            Code::Unreadable => "unreadable",
+            Code::Internal => "internal",
+            Code::Rename => "rename",
+        }
+    }
+}
+
+impl std::fmt::Display for Code {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl PartialEq<&str> for Code {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Finding {
     pub path: PathBuf,
     pub line: usize,
     pub col: usize,
     pub severity: Severity,
-    pub code: &'static str,
+    pub code: Code,
     pub message: String,
 }
 
@@ -69,7 +122,7 @@ pub fn build(p: &Project, cfg: &Config) -> Plan {
     let warn = |plan: &mut Plan,
                 path: &PathBuf,
                 (line, col): (usize, usize),
-                code: &'static str,
+                code: Code,
                 message: String| {
         plan.findings.push(Finding {
             path: path.clone(),
@@ -85,14 +138,21 @@ pub fn build(p: &Project, cfg: &Config) -> Plan {
     let per_file: Vec<Plan> = p.scans.par_iter().map(|s| {
         let mut plan = Plan::default();
         if let Some(problem) = s.problem {
-            let msg = if problem == "not-utf8" { "file is not UTF-8; skipped" } else { "file has syntax errors; skipped" };
-            warn(&mut plan, &s.rel, (0, 0), problem, msg.into());
+            let (code, msg) = match problem {
+                Problem::Unreadable => (Code::Unreadable, "file could not be read; skipped"),
+                Problem::NotUtf8 => (Code::NotUtf8, "file is not UTF-8; skipped"),
+                Problem::ParseError => (Code::ParseError, "file has syntax errors; skipped"),
+                Problem::Grammar => (Code::Internal, "lexmorph could not load this language (a bug: please report); skipped"),
+            };
+            warn(&mut plan, &s.rel, (0, 0), code, msg.into());
         }
         for &(at, lang) in &s.skipped {
             let msg = format!("embedded {lang} has syntax errors; skipped");
-            warn(&mut plan, &s.rel, s.line_col(at), "parse-error", msg);
+            warn(&mut plan, &s.rel, s.line_col(at), Code::ParseError, msg);
         }
-        let rule = &cfg.rules[s.rule];
+        let Some(rule) = cfg.rules.get(s.rule) else {
+            return plan;
+        };
         for o in &s.occs {
             let t = &s.src[o.range.clone()];
             let relative = t.starts_with("./") || t.starts_with("../");
@@ -108,7 +168,7 @@ pub fn build(p: &Project, cfg: &Config) -> Plan {
                     let at = s.line_col(o.range.start + h.range.start);
                     let word = &t[h.range.clone()];
                     let msg = format!("relative import \"{t}\" contains \"{word}\" but its target is not renamed; not rewritten");
-                    warn(&mut plan, &s.rel, at, "import", msg);
+                    warn(&mut plan, &s.rel, at, Code::Import, msg);
                 }
                 continue;
             }
@@ -126,7 +186,7 @@ pub fn build(p: &Project, cfg: &Config) -> Plan {
                 Cap::Import => {
                     if renames {
                         let word = &t[first.range.clone()];
-                        warn(&mut plan, &s.rel, at, "import", format!("import \"{t}\" contains \"{word}\"; imports are not renamed"));
+                        warn(&mut plan, &s.rel, at, Code::Import, format!("import \"{t}\" contains \"{word}\"; imports are not renamed"));
                     }
                     continue;
                 }
@@ -134,16 +194,19 @@ pub fn build(p: &Project, cfg: &Config) -> Plan {
                     // ponytail: name-level decision, no scopes; same name = same decision project-wide
                     None => {
                         if renames {
-                            warn(&mut plan, &s.rel, at, "external", format!("\"{t}\" is not defined in the project; not renamed"));
+                            warn(&mut plan, &s.rel, at, Code::External, format!("\"{t}\" is not defined in the project; not renamed"));
                         }
                         continue;
                     }
-                    Some(ks) if ks.is_subset(&rule.kinds) => *ks.first().unwrap(),
+                    Some(ks) if ks.is_subset(&rule.kinds) => match ks.first() {
+                        Some(&k) => k,
+                        None => continue,
+                    },
                     Some(ks) if !ks.is_disjoint(&rule.kinds) => {
                         if renames {
                             let on = kinds_str(ks.intersection(&rule.kinds));
                             let msg = format!("\"{t}\" is defined as {}; only {on} enabled; not renamed", kinds_str(ks));
-                            warn(&mut plan, &s.rel, at, "ambiguous", msg);
+                            warn(&mut plan, &s.rel, at, Code::Ambiguous, msg);
                         }
                         continue;
                     }
@@ -163,11 +226,11 @@ pub fn build(p: &Project, cfg: &Config) -> Plan {
                     HitKind::Possible => {
                         let tok = &t[token(t, h.range.clone())];
                         let msg = format!("possible match \"{hit_text}\" inside \"{tok}\"; set match = \"substring\" to rename");
-                        warn(&mut plan, &s.rel, s.line_col(abs.start), "possible", msg);
+                        warn(&mut plan, &s.rel, s.line_col(abs.start), Code::Possible, msg);
                     }
                     HitKind::MixedCase => {
                         let msg = format!("\"{hit_text}\" has mixed case; not renamed");
-                        warn(&mut plan, &s.rel, s.line_col(abs.start), "mixed-case", msg);
+                        warn(&mut plan, &s.rel, s.line_col(abs.start), Code::MixedCase, msg);
                     }
                 }
             }
@@ -177,7 +240,7 @@ pub fn build(p: &Project, cfg: &Config) -> Plan {
             let edits = plan.edits.get(&s.rel).cloned().unwrap_or_default();
             for e in edits.iter().filter(|e| !matches!(e.kind, Kind::Comment | Kind::Text)) {
                 let msg = format!("renaming \"{}\" changes a {what} contract", e.old);
-                warn(&mut plan, &s.rel, s.line_col(e.range.start), "contract", msg);
+                warn(&mut plan, &s.rel, s.line_col(e.range.start), Code::Contract, msg);
             }
         }
         plan
@@ -200,7 +263,7 @@ pub fn build(p: &Project, cfg: &Config) -> Plan {
                 line: 0,
                 col: 0,
                 severity: Severity::Warning,
-                code: "contract",
+                code: Code::Contract,
                 message: format!("renaming this file changes a {what} contract"),
             });
         }

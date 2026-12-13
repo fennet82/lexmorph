@@ -2,7 +2,7 @@ use crate::config::Kind;
 use lexmorph_grammars::{ASTRO, DOCKERFILE, LESS, SCSS, VUE};
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::{LazyLock, OnceLock};
+use std::sync::OnceLock;
 use tree_sitter::{Language, Query};
 
 /// One supported language: how files are recognized and how they are parsed.
@@ -17,6 +17,8 @@ pub struct LangSpec {
     pub contract: Option<&'static str>,
     language: fn() -> Language,
     query_src: &'static str,
+    /// compiled on first use
+    query: OnceLock<Result<Query, String>>,
 }
 
 macro_rules! lang {
@@ -29,12 +31,14 @@ macro_rules! lang {
             contract: $contract,
             language: || $lang.into(),
             query_src: concat!($(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/queries/", $q))),+),
+            query: OnceLock::new(),
         }
     };
 }
 
 #[rustfmt::skip]
-pub static LANGS: &[LangSpec] = &[
+/// Order matters only for display; lookups go by name, file name, prefix, then extension.
+pub static LANGS: [LangSpec; 38] = [
     lang!("typescript", ["ts", "mts", "cts"], [], [], None, tree_sitter_typescript::LANGUAGE_TYPESCRIPT, "ts.scm"),
     lang!("tsx", ["tsx"], [], [], None, tree_sitter_typescript::LANGUAGE_TSX, "ts.scm" "jsx.scm"),
     lang!("javascript", ["js", "jsx", "mjs", "cjs"], [], [], None, tree_sitter_javascript::LANGUAGE, "js.scm" "jsx.scm"),
@@ -75,31 +79,46 @@ pub static LANGS: &[LangSpec] = &[
     lang!("dockerfile", ["dockerfile"], ["Dockerfile"], ["Dockerfile."], None, DOCKERFILE, "dockerfile.scm"),
 ];
 
-static QUERIES: LazyLock<Vec<OnceLock<Query>>> =
-    LazyLock::new(|| LANGS.iter().map(|_| OnceLock::new()).collect());
+/// A supported language: an entry of [`LANGS`].
+#[derive(Clone, Copy)]
+pub struct Lang(&'static LangSpec);
 
-/// Index into [`LANGS`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Lang(pub usize);
+impl PartialEq for Lang {
+    fn eq(&self, other: &Lang) -> bool {
+        std::ptr::eq(self.0, other.0)
+    }
+}
+
+impl Eq for Lang {}
+
+impl std::fmt::Debug for Lang {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0.name)
+    }
+}
 
 impl Lang {
-    /// By language name (`typescript`). Panics on a name no `LANGS` entry has: queries name them.
-    pub fn by_name(name: &str) -> Lang {
-        let i = LANGS.iter().position(|l| l.name == name);
-        Lang(i.unwrap_or_else(|| panic!("query injects unknown language {name:?}")))
+    /// Every supported language, in table order.
+    pub fn all() -> impl Iterator<Item = Lang> {
+        LANGS.iter().map(Lang)
+    }
+
+    /// By language name (`typescript`).
+    pub fn by_name(name: &str) -> Option<Lang> {
+        Lang::all().find(|l| l.0.name == name)
     }
 
     /// By a fence info string or `lang` attribute: a language name or extension (`ts`, `python`).
     pub fn by_token(token: &str) -> Option<Lang> {
         let t = token.trim().to_ascii_lowercase();
         let hit = |l: &LangSpec| l.name == t || l.exts.contains(&t.as_str());
-        LANGS.iter().position(hit).map(Lang)
+        Lang::all().find(|l| hit(l.0))
     }
 
     /// Exact file name first, then file-name prefix, then extension.
     pub fn from_path(p: &Path) -> Option<Lang> {
         let name = p.file_name()?.to_str()?;
-        let find = |hit: &dyn Fn(&LangSpec) -> bool| LANGS.iter().position(hit).map(Lang);
+        let find = |hit: &dyn Fn(&LangSpec) -> bool| Lang::all().find(|l| hit(l.0));
         find(&|s| s.files.contains(&name))
             .or_else(|| find(&|s| s.prefixes.iter().any(|pre| name.starts_with(pre))))
             .or_else(|| {
@@ -109,26 +128,33 @@ impl Lang {
     }
 
     pub fn spec(self) -> &'static LangSpec {
-        &LANGS[self.0]
+        self.0
     }
 
     pub fn language(self) -> Language {
-        (self.spec().language)()
+        (self.0.language)()
     }
 
-    /// Compiled once per language, on first use.
-    pub fn query(self) -> &'static Query {
-        QUERIES[self.0].get_or_init(|| {
-            Query::new(&self.language(), self.spec().query_src)
-                .unwrap_or_else(|e| panic!("queries for {}: {e}", self.spec().name))
-        })
+    /// Compiled once per language, on first use. Err only for a broken query file
+    /// (`every_language_loads` guards against that).
+    pub fn query(self) -> Result<&'static Query, &'static str> {
+        self.0
+            .query
+            .get_or_init(|| {
+                Query::new(&self.language(), self.0.query_src)
+                    .map_err(|e| format!("{}: {e}", self.0.name))
+            })
+            .as_ref()
+            .map_err(String::as_str)
     }
 }
 
 /// Kinds a language's query can produce (from its `def.*` / `text.*` captures).
 pub fn kinds(lang: Lang) -> BTreeSet<Kind> {
-    lang.query()
-        .capture_names()
+    let Ok(q) = lang.query() else {
+        return BTreeSet::new();
+    };
+    q.capture_names()
         .iter()
         .filter_map(|c| match *c {
             "classes" => Some("selector"), // class tokens rename stylesheet selectors
@@ -140,8 +166,10 @@ pub fn kinds(lang: Lang) -> BTreeSet<Kind> {
 
 /// Languages this one embeds; "fenced code" when the language comes from the source text.
 pub fn injects(lang: Lang) -> BTreeSet<&'static str> {
-    lang.query()
-        .capture_names()
+    let Ok(q) = lang.query() else {
+        return BTreeSet::new();
+    };
+    q.capture_names()
         .iter()
         .filter_map(|c| match c.strip_prefix("inject.")? {
             "lang" => None,
@@ -157,11 +185,21 @@ mod tests {
 
     #[test]
     fn every_language_loads() {
-        for (i, spec) in LANGS.iter().enumerate() {
+        use crate::core::capture::{cap_of, is_directive};
+        for l in Lang::all() {
             let mut p = tree_sitter::Parser::new();
-            p.set_language(&Lang(i).language())
-                .unwrap_or_else(|e| panic!("{}: {e}", spec.name));
-            let _ = Lang(i).query();
+            p.set_language(&l.language()).unwrap();
+            for name in l.query().unwrap().capture_names() {
+                assert!(
+                    cap_of(name).is_some() || is_directive(name),
+                    "{l:?}: unknown capture @{name}"
+                );
+                if let Some(child) = name.strip_prefix("inject.") {
+                    let known =
+                        matches!(child, "content" | "lang") || Lang::by_name(child).is_some();
+                    assert!(known, "{l:?} injects unknown language {child}");
+                }
+            }
         }
     }
     #[test]
