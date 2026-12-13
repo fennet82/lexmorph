@@ -1,5 +1,7 @@
 //! The supported languages: file matching, grammar and highlight query for each.
 
+use crate::Capture;
+use crate::capture::{Role, role};
 use config::Kind;
 use grammars::{ASTRO, DOCKERFILE, LESS, SCSS, VUE};
 use std::collections::BTreeSet;
@@ -174,7 +176,8 @@ impl Language {
     }
 }
 
-/// Kinds a language's query can produce (from its `def.*` / `text.*` captures).
+/// Kinds a language's query can produce (from its `def.*`, `text.*` and `classes` captures).
+#[must_use]
 pub fn kinds(language: Language) -> BTreeSet<Kind> {
     let Ok(query) = language.query() else {
         return BTreeSet::new();
@@ -182,13 +185,16 @@ pub fn kinds(language: Language) -> BTreeSet<Kind> {
     query
         .capture_names()
         .iter()
-        .filter_map(|capture_name| match *capture_name {
-            "classes" => Some("selector"), // class tokens rename stylesheet selectors
-            capture_name => capture_name
-                .strip_prefix("def.")
-                .or_else(|| capture_name.strip_prefix("text.")),
+        .filter_map(|name| match role(name)? {
+            Role::Record(Capture::Def(kind) | Capture::Text(kind), _) => Some(kind),
+            // class tokens rename stylesheet selectors
+            Role::Record(Capture::Class, _) => Some(Kind::Selector),
+            Role::Record(Capture::Name | Capture::Import | Capture::Include | Capture::Skip, _)
+            | Role::Inject(_)
+            | Role::InjectContent
+            | Role::InjectLanguage
+            | Role::Helper => None,
         })
-        .filter_map(Kind::parse)
         .collect()
 }
 
@@ -201,10 +207,10 @@ pub fn injects(language: Language) -> BTreeSet<&'static str> {
     query
         .capture_names()
         .iter()
-        .filter_map(|capture_name| match capture_name.strip_prefix("inject.")? {
-            "lang" => None,
-            "content" => Some("fenced code"),
-            language_name => Some(language_name),
+        .filter_map(|name| match role(name)? {
+            Role::Inject(child) => Some(child.spec().name),
+            Role::InjectContent => Some("fenced code"),
+            Role::Record(..) | Role::InjectLanguage | Role::Helper => None,
         })
         .collect()
 }
@@ -215,28 +221,22 @@ mod tests {
 
     #[test]
     fn every_language_loads() {
-        use crate::capture::{capture_of, is_directive};
         for language in Language::all() {
             let mut parser = tree_sitter::Parser::new();
             parser.set_language(&language.grammar()).unwrap();
             for name in language.query().unwrap().capture_names() {
+                // an unknown capture, or an injection of an unknown language
                 assert!(
-                    capture_of(name).is_some() || is_directive(name),
+                    role(name).is_some(),
                     "{language:?}: unknown capture @{name}"
                 );
-                if let Some(child) = name.strip_prefix("inject.") {
-                    let known =
-                        matches!(child, "content" | "lang") || Language::by_name(child).is_some();
-                    assert!(known, "{language:?} injects unknown language {child}");
-                }
             }
         }
     }
     #[test]
     fn from_path_by_name() {
-        let name = |parser: &str| {
-            Language::from_path(Path::new(parser)).map(|language| language.spec().name)
-        };
+        let name =
+            |path: &str| Language::from_path(Path::new(path)).map(|language| language.spec().name);
         assert_eq!(name("a/b.tsx"), Some("tsx"));
         assert_eq!(name("x.unknown"), None);
         assert_eq!(name(".env"), Some("dotenv"));

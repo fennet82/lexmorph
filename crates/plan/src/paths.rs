@@ -101,11 +101,41 @@ pub fn plan_renames(
 }
 
 /// Folder renames (old → new path) and each renamed folder's new name, parents first.
+///
+/// A folder may move onto an existing one only if that one moves away too (a swap or chain).
+/// Blocking a folder changes its children's paths, so it plans again until nothing is blocked.
 fn plan_folders(
     project: &Project,
     config: &Config,
     findings: &mut Vec<Finding>,
 ) -> (BTreeMap<PathBuf, PathBuf>, BTreeMap<PathBuf, String>) {
+    let mut blocked: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
+    loop {
+        let (folders, dir_names, scope_findings) = folder_candidates(project, config, &blocked);
+        let newly_blocked: Vec<(PathBuf, PathBuf)> = folders
+            .iter()
+            .filter(|&(_, new)| !folders.contains_key(new) && project.root.join(new).exists())
+            .map(|(old, new)| (old.clone(), new.clone()))
+            .collect();
+        if newly_blocked.is_empty() {
+            findings.extend(scope_findings);
+            findings.extend(blocked.iter().map(|(old, new)| target_exists(old, new)));
+            return (folders, dir_names);
+        }
+        blocked.extend(newly_blocked);
+    }
+}
+
+/// Folder renames planned without checking their targets, skipping `blocked` folders.
+fn folder_candidates(
+    project: &Project,
+    config: &Config,
+    blocked: &BTreeMap<PathBuf, PathBuf>,
+) -> (
+    BTreeMap<PathBuf, PathBuf>,
+    BTreeMap<PathBuf, String>,
+    Vec<Finding>,
+) {
     let folder_on = |rule: &Option<usize>| {
         rule.and_then(|rule| config.rules.get(rule))
             .is_some_and(|rule| rule.kinds.contains(&Kind::Folder))
@@ -117,6 +147,7 @@ fn plan_folders(
         .flat_map(|(file, _)| file.ancestors().skip(1))
         .filter(|ancestor| !ancestor.as_os_str().is_empty())
         .collect();
+    let mut findings = Vec::new();
     let mut dir_names: BTreeMap<PathBuf, String> = BTreeMap::new();
     let mut folders = BTreeMap::new();
     for dir in dirs {
@@ -127,7 +158,7 @@ fn plan_folders(
         let Some(new_name) = renamed(name, config, Mode::Segment) else {
             continue;
         };
-        if is_kept(config, dir) {
+        if is_kept(config, dir) || blocked.contains_key(dir) {
             continue;
         }
         let under: Vec<_> = project
@@ -149,14 +180,10 @@ fn plan_folders(
         }
         let parent = dir.parent().unwrap_or_else(|| Path::new(""));
         let new = moved(parent, &dir_names).join(&new_name);
-        if project.root.join(&new).exists() {
-            findings.push(target_exists(dir, &new));
-            continue;
-        }
         dir_names.insert(dir.to_path_buf(), new_name);
         folders.insert(dir.to_path_buf(), new);
     }
-    (folders, dir_names)
+    (folders, dir_names, findings)
 }
 
 /// Drops file renames whose existing target does not move away itself (a swap or chain).

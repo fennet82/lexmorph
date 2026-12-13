@@ -3,6 +3,7 @@
 use crate::{Plan, apply_edits};
 use config::Config;
 use scan::Project;
+use serde::Serialize;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -75,9 +76,19 @@ pub fn write(project: &Project, plan: &Plan) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The outcome of one `verify` command.
+#[derive(Clone, Debug, Serialize)]
+pub struct Verified {
+    /// The shell command, as written in the config.
+    #[serde(rename = "cmd")]
+    pub command: String,
+    /// Whether it exited successfully.
+    pub ok: bool,
+}
+
 /// Runs each distinct `verify` command of a rule that touched something.
 #[must_use]
-pub fn verify(project: &Project, config: &Config, plan: &Plan) -> Vec<(String, bool)> {
+pub fn verify(project: &Project, config: &Config, plan: &Plan) -> Vec<Verified> {
     let touched: BTreeSet<usize> = project
         .files
         .iter()
@@ -110,7 +121,7 @@ pub fn verify(project: &Project, config: &Config, plan: &Plan) -> Vec<(String, b
                 .stdout(std::io::stderr())
                 .status()
                 .is_ok_and(|status| status.success());
-            (command, ok)
+            Verified { command, ok }
         })
         .collect()
 }

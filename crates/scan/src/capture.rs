@@ -6,35 +6,75 @@ use std::collections::HashMap;
 use std::ops::Range;
 use streaming_iterator::StreamingIterator;
 
-/// What a query capture name means, if it marks an occurrence.
-///
-/// `None` for `@_helper` predicates, `@inject.*`, and unknown names. A `.trim` suffix
-/// (stripping sigils such as `@ivar`, `:symbol`) does not change the meaning.
+/// What a query capture name tells the collector to do; parsed once per query.
+#[derive(Clone, Copy, Debug)]
+#[expect(
+    variant_size_differences,
+    reason = "the largest variant is one pointer, and roles live in one small Vec per query"
+)]
+pub enum Role {
+    /// Record the captured range, cut as the [`Cut`] says, as this capture.
+    Record(Capture, Cut),
+    /// `@inject.<language>`: parse the region as that language.
+    Inject(Language),
+    /// `@inject.content`: parse the region as the language `@inject.lang` names.
+    InjectContent,
+    /// `@inject.lang`: names the language of `@inject.content`.
+    InjectLanguage,
+    /// `@_helper`: used only by predicates.
+    Helper,
+}
+
+/// Which part of a captured range is the occurrence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cut {
+    /// All of it; imports and includes lose their quotes.
+    Whole,
+    /// `@name.value`: the part after `=` (`--from=stage`).
+    Value,
+    /// A `.trim` suffix: without leading sigils (`@ivar`, `:symbol`).
+    Trim,
+    /// `@classes`: each whitespace-separated selector name (`class="a b"`, `href="#a"`).
+    Classes,
+    /// `@names`: each identifier in an expression (`{count + 1}`, `@click="add"`).
+    Names,
+}
+
+/// Parses a query capture name; `None` for a name lexmorph does not know (a query bug).
 #[must_use]
-pub fn capture_of(name: &str) -> Option<Capture> {
-    let name = name.strip_suffix(".trim").unwrap_or(name);
-    match name.split_once('.') {
-        Some(("def", kind)) => Kind::parse(kind).map(Capture::Def),
-        Some(("text", kind)) => Kind::parse(kind).map(Capture::Text),
-        _ => match name {
-            "name" | "name.value" | "names" => Some(Capture::Name),
-            "classes" => Some(Capture::Class),
-            "import" => Some(Capture::Import),
-            "include" => Some(Capture::Include),
-            "skip" => Some(Capture::Skip),
-            _ => None,
-        },
+pub fn role(name: &str) -> Option<Role> {
+    if name.starts_with('_') {
+        return Some(Role::Helper);
     }
+    if let Some(child) = name.strip_prefix("inject.") {
+        return match child {
+            "content" => Some(Role::InjectContent),
+            "lang" => Some(Role::InjectLanguage),
+            language => Language::by_name(language).map(Role::Inject),
+        };
+    }
+    let (base, cut) = name
+        .strip_suffix(".trim")
+        .map_or((name, Cut::Whole), |base| (base, Cut::Trim));
+    let (capture, cut) = match base.split_once('.') {
+        Some(("def", kind)) => (Capture::Def(Kind::parse(kind)?), cut),
+        Some(("text", kind)) => (Capture::Text(Kind::parse(kind)?), cut),
+        _ => match base {
+            "name" => (Capture::Name, cut),
+            "name.value" => (Capture::Name, Cut::Value),
+            "names" => (Capture::Name, Cut::Names),
+            "classes" => (Capture::Class, Cut::Classes),
+            "import" => (Capture::Import, cut),
+            "include" => (Capture::Include, cut),
+            "skip" => (Capture::Skip, cut),
+            _ => return None,
+        },
+    };
+    Some(Role::Record(capture, cut))
 }
 
 /// Leading characters `.trim` captures drop.
 const SIGILS: &[char] = &['@', ':', '$', '&', '*'];
-
-/// Capture names a query may use without producing an occurrence.
-#[must_use]
-pub fn is_directive(name: &str) -> bool {
-    name.starts_with('_') || name.starts_with("inject.")
-}
 
 /// Which capture wins when two cover the same text: higher wins.
 #[must_use]
@@ -103,6 +143,39 @@ impl Collector<'_> {
         }
     }
 
+    /// Records the part of `range` that `cut` selects as `capture`, if it holds a word.
+    fn record(&mut self, range: Range<usize>, capture: Capture, cut: Cut, pattern: usize) {
+        let text = self.source.get(range.clone()).unwrap_or_default();
+        let range = match cut {
+            Cut::Classes | Cut::Names => {
+                let tokens = if cut == Cut::Classes {
+                    class_tokens(self.source, range)
+                } else {
+                    identifier_tokens(self.source, range)
+                };
+                for token in tokens {
+                    if self.has_word(token.clone()) {
+                        self.insert(token, capture, pattern);
+                    }
+                }
+                return;
+            }
+            Cut::Value => range.start + text.find('=').map_or(0, |index| index + 1)..range.end,
+            Cut::Trim => {
+                range.start + text.len() - text.trim_start_matches(SIGILS).len()..range.end
+            }
+            Cut::Whole if matches!(capture, Capture::Import | Capture::Include) => unquote(text)
+                .map_or_else(
+                    || range.clone(),
+                    |quoted| range.start + 1..range.start + 1 + quoted.len(),
+                ),
+            Cut::Whole => range,
+        };
+        if self.has_word(range.clone()) {
+            self.insert(range, capture, pattern);
+        }
+    }
+
     /// Runs `language`'s query over the source (only `region` for embedded code), then its injections.
     ///
     /// # Errors
@@ -128,8 +201,12 @@ impl Collector<'_> {
             .parse(self.source, None)
             .filter(|parsed| !parsed.root_node().has_error())
             .ok_or(Problem::ParseError)?;
-        let names = query.capture_names();
-        let name_of = |index: u32| names.get(index as usize).copied().unwrap_or("");
+        let roles: Vec<Option<Role>> = query
+            .capture_names()
+            .iter()
+            .map(|name| role(name))
+            .collect();
+        let role_of = |index: u32| roles.get(index as usize).copied().flatten();
         // child content range -> (pattern index, region, child_language); lowest pattern wins
         let mut inject: HashMap<Range<usize>, (usize, tree_sitter::Range, Language)> =
             HashMap::default();
@@ -137,72 +214,33 @@ impl Collector<'_> {
         let mut matches = cursor.matches(query, tree.root_node(), self.source.as_bytes());
         while let Some(matched) = matches.next() {
             for node_capture in matched.captures() {
-                let name = name_of(node_capture.index);
-                let mut range = node_capture.node.byte_range();
-                if let Some(child) = name.strip_prefix("inject.") {
-                    let child = match child {
-                        "content" => matched
-                            .captures()
-                            .iter()
-                            .find(|node_capture| name_of(node_capture.index) == "inject.lang")
-                            .and_then(|node_capture| {
-                                self.source.get(node_capture.node.byte_range())
-                            })
-                            .and_then(Language::by_token),
-                        other => Language::by_name(other),
-                    };
-                    if let Some(child_language) =
-                        child.filter(|_| depth < MAX_DEPTH && self.has_word(range.clone()))
-                    {
-                        let entry = inject.entry(range).or_insert_with(|| {
-                            (
-                                matched.pattern_index,
-                                node_capture.node.range(),
-                                child_language,
-                            )
-                        });
-                        if matched.pattern_index < entry.0 {
-                            *entry = (
-                                matched.pattern_index,
-                                node_capture.node.range(),
-                                child_language,
-                            );
-                        }
+                let range = node_capture.node.byte_range();
+                let child = match role_of(node_capture.index) {
+                    None | Some(Role::Helper | Role::InjectLanguage) => continue,
+                    Some(Role::Record(capture, cut)) => {
+                        self.record(range, capture, cut, matched.pattern_index);
+                        continue;
                     }
-                    continue;
-                }
-                let Some(capture) = capture_of(name) else {
-                    continue;
+                    Some(Role::Inject(child_language)) => Some(child_language),
+                    Some(Role::InjectContent) => matched
+                        .captures()
+                        .iter()
+                        .find(|other| matches!(role_of(other.index), Some(Role::InjectLanguage)))
+                        .and_then(|other| self.source.get(other.node.byte_range()))
+                        .and_then(Language::by_token),
                 };
-                let split = match name {
-                    // `class="a b"`, `class:a`, `href="#a"`: whitespace-separated selector names
-                    "classes" => Some(class_tokens(self.source, range.clone())),
-                    // `{count + 1}`, `@click="add"`: the identifiers inside an expression
-                    "names" => Some(identifier_tokens(self.source, range.clone())),
-                    _ => None,
-                };
-                if let Some(tokens) = split {
-                    for token in tokens {
-                        if self.has_word(token.clone()) {
-                            self.insert(token, capture, matched.pattern_index);
-                        }
-                    }
-                    continue;
-                }
-                let text = self.source.get(range.clone()).unwrap_or_default();
-                if name == "name.value" {
-                    // `--from=stage`: only the part after `=` is the name
-                    range.start += text.find('=').map_or(0, |index| index + 1);
-                } else if name.strip_suffix(".trim").is_some() {
-                    range.start += text.len() - text.trim_start_matches(SIGILS).len();
-                } else if matches!(capture, Capture::Import | Capture::Include) {
-                    range = unquote(text).map_or_else(
-                        || range.clone(),
-                        |quoted| range.start + 1..range.start + 1 + quoted.len(),
+                if let Some(child_language) =
+                    child.filter(|_| depth < MAX_DEPTH && self.has_word(range.clone()))
+                {
+                    let candidate = (
+                        matched.pattern_index,
+                        node_capture.node.range(),
+                        child_language,
                     );
-                }
-                if self.has_word(range.clone()) {
-                    self.insert(range, capture, matched.pattern_index);
+                    let entry = inject.entry(range).or_insert(candidate);
+                    if matched.pattern_index < entry.0 {
+                        *entry = candidate;
+                    }
                 }
             }
         }

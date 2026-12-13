@@ -72,13 +72,17 @@ pub fn run(common: &Common, mode: Mode, write: bool, io: &mut Output<'_>) -> Res
         Format::Pretty => {
             let preview = mode == Mode::Run && !write;
             report::pretty(io.stdout, &project, &plan, &findings, preview, io.color)?;
-            for (command, ok) in &verify {
-                let label = if *ok { "verify ok:" } else { "verify failed:" };
-                writeln!(io.stdout, "{label} {command}")?;
+            for verified in &verify {
+                let label = if verified.ok {
+                    "verify ok:"
+                } else {
+                    "verify failed:"
+                };
+                writeln!(io.stdout, "{label} {}", verified.command)?;
             }
         }
     }
-    let failed = has_errors || verify.iter().any(|(_, ok)| !ok);
+    let failed = has_errors || verify.iter().any(|verified| !verified.ok);
     Ok(if failed {
         Status::Problems
     } else {

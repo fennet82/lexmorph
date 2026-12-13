@@ -75,6 +75,22 @@ fn allowed_swap_renames_both_ways_with_a_warning() {
 }
 
 #[test]
+fn allowed_folder_swap_moves_both_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_text = "allow_chains = true\n[[words]]\nfrom = \"bla\"\nto = \"hello\"\n[[words]]\nfrom = \"hello\"\nto = \"bla\"\n[files.\"**/*.ts\"]\nkinds = [\"folder\"]\n";
+    fs::write(dir.path().join("lexmorph.toml"), config_text).unwrap();
+    for (folder, body) in [("bla", "1"), ("hello", "2")] {
+        fs::create_dir_all(dir.path().join(folder)).unwrap();
+        fs::write(dir.path().join(folder).join("index.ts"), body).unwrap();
+    }
+    let (code, out) = lexmorph(dir.path(), &["run", "--write"]);
+    assert_eq!(code, 0, "{out}");
+    let read = |file: &str| fs::read_to_string(dir.path().join(file)).unwrap();
+    assert_eq!(read("hello/index.ts"), "1");
+    assert_eq!(read("bla/index.ts"), "2");
+}
+
+#[test]
 fn json_format() {
     let (_, out) = lexmorph(
         copy_fixture("ts", "input").path(),

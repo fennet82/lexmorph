@@ -1,6 +1,7 @@
 //! Renders plans and findings: the eslint-style report, the diff and JSON.
 
 use owo_colors::OwoColorize;
+use plan::apply::Verified;
 use plan::finding::{Finding, Severity};
 use plan::{Plan, apply_edits};
 use scan::Project;
@@ -149,29 +150,15 @@ fn write_findings(out: &mut dyn Write, findings: &[Finding], color: bool) -> std
 /// # Errors
 ///
 /// Fails only if serialization fails.
-pub fn json(
-    plan: &Plan,
-    findings: &[Finding],
-    verify: &[(String, bool)],
-) -> serde_json::Result<String> {
-    #[derive(serde::Serialize)]
-    struct Verify<'a> {
-        #[serde(rename = "cmd")]
-        command: &'a str,
-        ok: bool,
-    }
+pub fn json(plan: &Plan, findings: &[Finding], verify: &[Verified]) -> serde_json::Result<String> {
     #[derive(serde::Serialize)]
     struct Out<'a> {
         findings: &'a [Finding],
-        verify: Vec<Verify<'a>>,
+        verify: &'a [Verified],
         edits: &'a std::collections::BTreeMap<std::path::PathBuf, Vec<plan::Edit>>,
         files: &'a std::collections::BTreeMap<std::path::PathBuf, std::path::PathBuf>,
         folders: &'a std::collections::BTreeMap<std::path::PathBuf, std::path::PathBuf>,
     }
-    let verify = verify
-        .iter()
-        .map(|(command, ok)| Verify { command, ok: *ok })
-        .collect();
     let out = Out {
         findings,
         verify,
