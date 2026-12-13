@@ -1,0 +1,6 @@
+[[words]]
+from = "bla"
+to = "hello"
+
+[files."**/*.{c,h,cpp,kt,swift,php}"]
+kinds = ["function", "type", "variable", "parameter", "field", "label", "comment", "file"]

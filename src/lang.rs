@@ -49,6 +49,11 @@ pub static LANGS: &[LangSpec] = &[
     lang!("xml", ["xml", "csproj", "props", "targets", "svg", "xaml"], [], [], None, tree_sitter_xml::LANGUAGE_XML, "xml.scm"),
     lang!("dotenv", [], [".env"], [".env."], None, tree_sitter_bash::LANGUAGE, "dotenv.scm"),
     lang!("markdown", ["md", "markdown"], [], [], None, tree_sitter_md::LANGUAGE, "markdown.scm"),
+    lang!("c", ["c"], [], [], None, tree_sitter_c::LANGUAGE, "c.scm"),
+    lang!("cpp", ["cc", "cpp", "cxx", "hpp", "hh", "hxx", "h"], [], [], None, tree_sitter_cpp::LANGUAGE, "cpp.scm"),
+    lang!("kotlin", ["kt", "kts"], [], [], None, tree_sitter_kotlin_ng::LANGUAGE, "kotlin.scm"),
+    lang!("swift", ["swift"], [], [], None, tree_sitter_swift::LANGUAGE, "swift.scm"),
+    lang!("php", ["php"], [], [], None, tree_sitter_php::LANGUAGE_PHP, "php.scm"),
 ];
 
 static QUERIES: LazyLock<Vec<OnceLock<Query>>> =

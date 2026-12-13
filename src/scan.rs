@@ -8,6 +8,8 @@ pub enum Cap {
     Name,
     Text(Kind),
     Import,
+    /// C/C++ `#include "x"`: a path relative to the including file
+    Include,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -62,6 +64,7 @@ fn cap_of(name: &str) -> Cap {
         Some(("text", k)) => Cap::Text(kind_of(k)),
         _ if name == "name" => Cap::Name,
         _ if name == "import" => Cap::Import,
+        _ if name == "include" => Cap::Include,
         _ => panic!("unknown query capture @{name}"),
     }
 }
@@ -69,7 +72,7 @@ fn cap_of(name: &str) -> Cap {
 fn priority(c: Cap) -> u8 {
     match c {
         Cap::Def(_) => 3,
-        Cap::Import => 2,
+        Cap::Import | Cap::Include => 2,
         Cap::Name => 1,
         Cap::Text(_) => 0,
     }

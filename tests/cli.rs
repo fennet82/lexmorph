@@ -235,3 +235,8 @@ fn languages_lists_json() {
 fn data_fixture() {
     fixture_round_trip("data", &[]);
 }
+
+#[test]
+fn code_a_fixture() {
+    fixture_round_trip("code-a", &["import"]);
+}

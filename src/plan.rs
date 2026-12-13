@@ -91,8 +91,13 @@ pub fn build(p: &Project, cfg: &Config) -> Plan {
         let rule = &cfg.rules[s.rule];
         for o in &s.occs {
             let t = &s.src[o.range.clone()];
-            if o.cap == Cap::Import && (t.starts_with("./") || t.starts_with("../")) {
-                if let Some(new) = crate::paths::rewrite_specifier(&s.rel, t, &files, &folders) {
+            let relative = t.starts_with("./") || t.starts_with("../");
+            if (o.cap == Cap::Import && relative) || o.cap == Cap::Include {
+                // `#include "x.h"` is relative to the including file even without `./`
+                let spec = if relative { t.to_string() } else { format!("./{t}") };
+                let rewritten = crate::paths::rewrite_specifier(&s.rel, &spec, &files, &folders)
+                    .map(|n| if relative { n } else { n.trim_start_matches("./").to_string() });
+                if let Some(new) = rewritten {
                     let edit = Edit { range: o.range.clone(), old: t.to_string(), new, kind: Kind::File };
                     plan.edits.entry(s.rel.clone()).or_default().push(edit);
                 } else if let Some(h) = find(t, &cfg.pairs, rule.mode).into_iter().find(|h| matches!(h.kind, HitKind::Rename(_))) {
@@ -113,6 +118,7 @@ pub fn build(p: &Project, cfg: &Config) -> Plan {
             let kind = match o.cap {
                 Cap::Text(k) if rule.kinds.contains(&k) => k,
                 Cap::Text(_) => continue,
+                Cap::Include => continue,
                 Cap::Import => {
                     if renames {
                         let word = &t[first.range.clone()];
