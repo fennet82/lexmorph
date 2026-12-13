@@ -19,7 +19,7 @@ pub struct LangSpec {
 }
 
 macro_rules! lang {
-    ($name:literal, [$($ext:literal),*], [$($file:literal),*], [$($pre:literal),*], $contract:expr, $lang:expr, $q:literal) => {
+    ($name:literal, [$($ext:literal),*], [$($file:literal),*], [$($pre:literal),*], $contract:expr, $lang:expr, $($q:literal)+) => {
         LangSpec {
             name: $name,
             exts: &[$($ext),*],
@@ -27,7 +27,7 @@ macro_rules! lang {
             prefixes: &[$($pre),*],
             contract: $contract,
             language: || $lang.into(),
-            query_src: include_str!(concat!("../queries/", $q)),
+            query_src: concat!($(include_str!(concat!("../queries/", $q))),+),
         }
     };
 }
@@ -35,8 +35,8 @@ macro_rules! lang {
 #[rustfmt::skip]
 pub static LANGS: &[LangSpec] = &[
     lang!("typescript", ["ts", "mts", "cts"], [], [], None, tree_sitter_typescript::LANGUAGE_TYPESCRIPT, "ts.scm"),
-    lang!("tsx", ["tsx"], [], [], None, tree_sitter_typescript::LANGUAGE_TSX, "ts.scm"),
-    lang!("javascript", ["js", "jsx", "mjs", "cjs"], [], [], None, tree_sitter_javascript::LANGUAGE, "js.scm"),
+    lang!("tsx", ["tsx"], [], [], None, tree_sitter_typescript::LANGUAGE_TSX, "ts.scm" "jsx.scm"),
+    lang!("javascript", ["js", "jsx", "mjs", "cjs"], [], [], None, tree_sitter_javascript::LANGUAGE, "js.scm" "jsx.scm"),
     lang!("go", ["go"], [], [], None, tree_sitter_go::LANGUAGE, "go.scm"),
     lang!("rust", ["rs"], [], [], None, tree_sitter_rust::LANGUAGE, "rust.scm"),
     lang!("java", ["java"], [], [], None, tree_sitter_java::LANGUAGE, "java.scm"),
@@ -61,6 +61,7 @@ pub static LANGS: &[LangSpec] = &[
     lang!("dart", ["dart"], [], [], None, tree_sitter_dart::LANGUAGE, "dart.scm"),
     lang!("lua", ["lua"], [], [], None, tree_sitter_lua::LANGUAGE, "lua.scm"),
     lang!("elixir", ["ex", "exs"], [], [], None, tree_sitter_elixir::LANGUAGE, "elixir.scm"),
+    lang!("html", ["html", "htm"], [], [], None, tree_sitter_html::LANGUAGE, "html.scm"),
     lang!("css", ["css"], [], [], None, tree_sitter_css::LANGUAGE, "css.scm"),
     lang!("scss", ["scss"], [], [], None, SCSS, "scss.scm"),
     lang!("less", ["less"], [], [], None, LESS, "less.scm"),

@@ -283,3 +283,8 @@ fn contract_file_rename_warns() {
 fn fences_fixture() {
     fixture_round_trip("fences", &[]);
 }
+
+#[test]
+fn markup_fixture() {
+    fixture_round_trip("markup", &["external"]);
+}

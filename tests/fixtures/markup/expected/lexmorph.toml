@@ -1,0 +1,6 @@
+[[words]]
+from = "bla"
+to = "hello"
+
+[files."**/*.{html,css,tsx}"]
+kinds = ["selector", "variable", "comment", "text", "file"]
