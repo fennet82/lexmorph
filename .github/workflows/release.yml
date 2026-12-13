@@ -4,12 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Tag to create, as vX.Y.Z matching Cargo.toml's version (for example v0.1.0)
+        description: Version to release, as vX.Y.Z (for example v1.0.0). It is written into Cargo.toml and committed to main.
         required: true
         type: string
 
 permissions:
-  contents: write # create the tag and the release
+  contents: write # push the version commit, create the tag and the release
 
 env:
   # Passed through the environment, never pasted into a script: the tag
@@ -20,6 +20,8 @@ env:
 jobs:
   check:
     runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
     steps:
       - name: Check the tag
         run: |
@@ -29,25 +31,50 @@ jobs:
           fi
 
       - uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - name: Refuse an existing tag
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
+            echo "::error::tag $TAG already exists"
+            exit 1
+          fi
 
       - name: Install Rust
         run: rustup toolchain install # the version pinned in rust-toolchain.toml
 
-      - name: Check the version
+      - name: Set the version
+        # The tag is the only source of the version: the workspace version, the
+        # grammars crate's version requirement, the plugin manifest and Cargo.lock.
         run: |
-          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "lexmorph") | .version')
-          if [ "v$version" != "$TAG" ]; then
-            echo "::error::Cargo.toml has version $version, the tag is $TAG"
-            exit 1
-          fi
+          version="${TAG#v}"
+          sed -i "s/^version = \".*\"$/version = \"$version\"/" Cargo.toml
+          sed -i "s/^\(lexmorph-grammars = {.*version = \"\)[^\"]*\"/\1$version\"/" Cargo.toml
+          jq --arg v "$version" '.version = $v' plugin/.claude-plugin/plugin.json > plugin.json.new
+          mv plugin.json.new plugin/.claude-plugin/plugin.json
+          cargo update --workspace
+          git diff --stat
 
       - name: Test
-        run: cargo test --locked
+        run: cargo test --locked --all-targets --all-features
+
+      - name: Commit the version to main
+        id: commit
+        # Fails if main moved since the run started; rerun the workflow then.
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.toml Cargo.lock plugin/.claude-plugin/plugin.json
+          git diff --cached --quiet || git commit -m "release: $TAG"
+          git push origin HEAD:main
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Draft the release
-        # Fails if the release already exists. The tag is created at the
-        # commit the workflow ran on when the draft is published.
-        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+        # The tag is created at the version commit when the draft is published.
+        env:
+          SHA: ${{ steps.commit.outputs.sha }}
+        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --target "$SHA" --title "$TAG" --generate-notes
 
   build:
     needs: check
@@ -68,6 +95,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.sha }}
 
       - name: Install Rust
         run: rustup toolchain install && rustup target add "$TARGET" # pinned in rust-toolchain.toml

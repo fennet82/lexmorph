@@ -24,7 +24,8 @@ Cargo.toml                 virtual workspace: shared package metadata, dependenc
 clippy.toml                lets tests unwrap/expect/index/panic
 rust-toolchain.toml        pinned toolchain
 .github/workflows/ci.yml   fmt, clippy, test, cargo audit on every push and PR
-.github/workflows/release.yml   manual: tag → binaries for 6 targets → GitHub release
+.github/workflows/release.yml   manual, given a tag: sets the version, commits it to main,
+                                builds 6 targets, publishes the GitHub release
 crates/
   lexmorph/                the CLI and its library
     src/
@@ -57,6 +58,8 @@ plugin/                    Claude Code plugin with the config-writing skill
 - **Files stay under 350 lines.** Split by responsibility; a module with tests that push it over
   becomes `module/mod.rs` + `module/tests.rs`.
 - **`main.rs` is the only place that produces an exit code.** Never call `std::process::exit()`.
+- **Never edit the version by hand.** The release workflow's tag is its only source: it writes it
+  into `Cargo.toml`, `Cargo.lock` and `plugin/.claude-plugin/plugin.json` and commits that to `main`.
 - New subcommand: a `Cmd` variant in `cli.rs`, a module in `commands/`, logic in `core/`.
 - New language: a `LANGS` row in `core/lang.rs` (bump the array length), a query in `queries/`,
   and a fixture under `tests/fixtures/` with a round-trip test.
