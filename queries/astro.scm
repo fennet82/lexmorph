@@ -11,3 +11,13 @@
   (#any-of? @_n "class" "id"))
 (comment) @text.comment
 (text) @text.text
+; file references follow renames; ids and classes link to selectors
+((attribute (attribute_name) @_n (quoted_attribute_value (attribute_value) @include))
+  (#any-of? @_n "src" "href") (#not-match? @include "^([a-z]+:|#|/)"))
+((attribute (attribute_name) @_n (quoted_attribute_value (attribute_value) @classes))
+  (#eq? @_n "href") (#match? @classes "^#"))
+((attribute (attribute_name) @_n (quoted_attribute_value (attribute_value) @classes))
+  (#eq? @_n "for"))
+; {expr} in markup and attributes
+(attribute_js_expr) @names
+(html_interpolation (permissible_text) @names)

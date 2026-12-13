@@ -2,6 +2,7 @@
 pub mod apply;
 pub mod capture;
 pub mod collisions;
+pub mod decide;
 pub mod lang;
 pub mod paths;
 pub mod plan;

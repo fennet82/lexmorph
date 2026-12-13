@@ -19,3 +19,5 @@
 [(identifier) (type_identifier) (field_identifier) (statement_identifier)] @name
 (string_content) @text.string
 (comment) @text.comment
+; macro bodies are token soup: link their identifiers by name
+(preproc_arg) @names

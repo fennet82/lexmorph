@@ -3,7 +3,8 @@
 (function_signature name: (identifier) @def.function)
 (formal_parameter name: (identifier) @def.parameter)
 (initialized_identifier name: (identifier) @def.variable)
-(import_or_export) @import
+((uri (string_literal) @import) (#match? @import "^.(package|dart):"))
+((uri (string_literal) @include) (#not-match? @include "^.(package|dart):"))
 [(identifier) (type_identifier)] @name
 (comment) @text.comment
 (string_literal) @text.string

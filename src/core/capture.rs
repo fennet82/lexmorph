@@ -8,18 +8,25 @@ use streaming_iterator::StreamingIterator;
 
 /// What a query capture name means; `None` for names that are not occurrences
 /// (`@_helper` predicates, `@inject.*`, or a name no query should use).
+/// A `.trim` suffix strips leading sigils (`@ivar`, `:symbol`) from the captured text.
 pub fn cap_of(name: &str) -> Option<Cap> {
+    let name = name.strip_suffix(".trim").unwrap_or(name);
     match name.split_once('.') {
         Some(("def", k)) => Kind::parse(k).map(Cap::Def),
         Some(("text", k)) => Kind::parse(k).map(Cap::Text),
         _ => match name {
-            "name" | "name.value" | "classes" => Some(Cap::Name),
+            "name" | "name.value" | "names" => Some(Cap::Name),
+            "classes" => Some(Cap::Class),
             "import" => Some(Cap::Import),
             "include" => Some(Cap::Include),
+            "skip" => Some(Cap::Skip),
             _ => None,
         },
     }
 }
+
+/// Leading characters `.trim` captures drop.
+const SIGILS: &[char] = &['@', ':', '$', '&', '*'];
 
 /// Capture names a query may use without producing an occurrence.
 pub fn is_directive(name: &str) -> bool {
@@ -28,9 +35,10 @@ pub fn is_directive(name: &str) -> bool {
 
 pub fn priority(c: Cap) -> u8 {
     match c {
+        Cap::Skip => 4,
         Cap::Def(_) => 3,
         Cap::Import | Cap::Include => 2,
-        Cap::Name => 1,
+        Cap::Name | Cap::Class => 1,
         Cap::Text(_) => 0,
     }
 }
@@ -127,19 +135,29 @@ impl Collector<'_> {
                     continue;
                 }
                 let Some(cap) = cap_of(name) else { continue };
-                if name == "classes" {
-                    // `class="a b"`: each token is a name, looked up like an identifier
-                    for tok in tokens(self.src, r) {
+                let split = match name {
+                    // `class="a b"`, `class:a`, `href="#a"`: whitespace-separated selector names
+                    "classes" => Some(class_tokens(self.src, r.clone())),
+                    // `{count + 1}`, `@click="add"`: the identifiers inside an expression
+                    "names" => Some(ident_tokens(self.src, r.clone())),
+                    _ => None,
+                };
+                if let Some(toks) = split {
+                    for tok in toks {
                         if self.has_word(tok.clone()) {
                             self.insert(tok, cap, m.pattern_index);
                         }
                     }
                     continue;
                 }
+                let text = self.src.get(r.clone()).unwrap_or_default();
                 if name == "name.value" {
                     // `--from=stage`: only the part after `=` is the name
-                    let eq = self.src.get(r.clone()).and_then(|t| t.find('='));
-                    r.start += eq.map_or(0, |i| i + 1);
+                    r.start += text.find('=').map_or(0, |i| i + 1);
+                } else if name.ends_with(".trim") {
+                    r.start += text.len() - text.trim_start_matches(SIGILS).len();
+                } else if matches!(cap, Cap::Import | Cap::Include) {
+                    r = unquote(text).map_or(r.clone(), |t| r.start + 1..r.start + 1 + t.len());
                 }
                 if self.has_word(r.clone()) {
                     self.insert(r, cap, m.pattern_index);
@@ -155,8 +173,15 @@ impl Collector<'_> {
     }
 }
 
-/// Byte ranges of the whitespace-separated tokens inside `r`.
-fn tokens(src: &str, r: Range<usize>) -> Vec<Range<usize>> {
+/// The text between matching quotes, if `text` is quoted.
+fn unquote(text: &str) -> Option<&str> {
+    ['"', '\'']
+        .iter()
+        .find_map(|&q| text.strip_prefix(q)?.strip_suffix(q))
+}
+
+/// Byte ranges of the runs of `src[r]` whose characters satisfy `keep`.
+fn runs(src: &str, r: Range<usize>, keep: impl Fn(char) -> bool) -> Vec<Range<usize>> {
     let Some(text) = src.get(r.clone()) else {
         return Vec::new();
     };
@@ -166,16 +191,35 @@ fn tokens(src: &str, r: Range<usize>) -> Vec<Range<usize>> {
         .char_indices()
         .chain(std::iter::once((text.len(), ' ')))
     {
-        match (start, ch.is_whitespace()) {
-            (None, false) => start = Some(i),
-            (Some(s), true) => {
+        match (start, keep(ch) && i < text.len()) {
+            (None, true) => start = Some(i),
+            (Some(s), false) => {
                 out.push(r.start + s..r.start + i);
                 start = None;
             }
-            _ => {}
+            (None, false) | (Some(_), true) => {}
         }
     }
     out
+}
+
+/// Selector names in a class/id attribute: whitespace-separated, without a `class:` or `#` prefix.
+fn class_tokens(src: &str, r: Range<usize>) -> Vec<Range<usize>> {
+    runs(src, r, |c| !c.is_whitespace())
+        .into_iter()
+        .filter_map(|t| {
+            let text = src.get(t.clone())?;
+            let name = text.rsplit(':').next()?.trim_start_matches(['#', '.']);
+            Some(t.end - name.len()..t.end).filter(|n| !n.is_empty())
+        })
+        .collect()
+}
+
+/// Identifier tokens (`[A-Za-z0-9_$]` runs) in an expression.
+fn ident_tokens(src: &str, r: Range<usize>) -> Vec<Range<usize>> {
+    runs(src, r, |c| {
+        c.is_ascii_alphanumeric() || c == '_' || c == '$'
+    })
 }
 
 #[cfg(test)]
@@ -184,8 +228,18 @@ mod tests {
 
     #[test]
     fn tokens_are_absolute() {
-        let src = "x class=\"bla-a  b\"";
-        let t: Vec<&str> = tokens(src, 9..17).into_iter().map(|r| &src[r]).collect();
-        assert_eq!(t, ["bla-a", "b"]);
+        let src = "x class=\"bla-a  #b class:c\"";
+        let t: Vec<&str> = class_tokens(src, 9..26)
+            .into_iter()
+            .map(|r| &src[r])
+            .collect();
+        assert_eq!(t, ["bla-a", "b", "c"]);
+        let src = "{() => blaCount++ + $x}";
+        let t: Vec<&str> = ident_tokens(src, 0..src.len())
+            .into_iter()
+            .map(|r| &src[r])
+            .collect();
+        assert_eq!(t, ["blaCount", "$x"]);
+        assert_eq!(unquote("\"./a.css\""), Some("./a.css"));
     }
 }

@@ -5,6 +5,19 @@ use crate::core::plan::{Plan, apply_edits, build};
 use crate::core::scan::Project;
 use std::path::Path;
 
+/// Plans `files` under a config made of `rules` (TOML `[files."glob"]` tables).
+pub fn plan_with(files: &[(&str, &str)], rules: &str) -> (tempfile::TempDir, Project, Plan) {
+    let d = tempfile::tempdir().unwrap();
+    for (f, s) in files {
+        std::fs::write(d.path().join(f), s).unwrap();
+    }
+    let cfg = format!("[[words]]\nfrom = \"bla\"\nto = \"hello\"\n{rules}");
+    let c = Config::parse(&cfg).unwrap();
+    let p = crate::core::scan::project(d.path(), &c);
+    let pl = build(&p, &c);
+    (d, p, pl)
+}
+
 pub fn plan_for(
     files: &[(&str, &str)],
     kinds: &str,

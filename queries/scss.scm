@@ -6,7 +6,8 @@
 (mixin_statement name: (identifier) @def.function)
 (include_statement (identifier) @name)
 (use_statement (string_value) @import)
-(import_statement (string_value) @import)
+(import_statement (string_value) @include)
+(import_statement (call_expression (arguments (string_value) @include)))
 (comment) @text.comment
 (js_comment) @text.comment
 (string_value) @text.string

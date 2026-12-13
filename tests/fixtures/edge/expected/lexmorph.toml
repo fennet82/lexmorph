@@ -1,0 +1,24 @@
+[[words]]
+from = "bla"
+to = "hello"
+
+[files."**/*.{vue,svelte,astro,html,css,ts,js}"]
+kinds = ["function", "type", "variable", "parameter", "field", "comment", "text", "selector", "file"]
+
+[files."**/*.{c,h}"]
+kinds = ["function", "variable", "parameter", "file"]
+
+[files."**/*.rb"]
+kinds = ["function", "variable", "parameter", "field"]
+
+[files."**/Dockerfile"]
+kinds = ["variable", "label", "field"]
+
+[files."**/package.json"]
+kinds = ["field"]
+
+[files."**/*.{tf,tfvars}"]
+kinds = ["variable"]
+
+[files."**/*.dart"]
+kinds = ["type", "function", "variable", "file"]

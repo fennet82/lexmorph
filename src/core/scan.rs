@@ -11,6 +11,10 @@ pub enum Cap {
     Import,
     /// C/C++ `#include "x"`: a path relative to the including file
     Include,
+    /// a CSS class or id used in markup; resolves only against selectors
+    Class,
+    /// suppresses every other capture of the same range (dependency names, ...)
+    Skip,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -148,6 +152,7 @@ fn scan_file(
             _ => kept.push(o),
         }
     }
+    kept.retain(|o| o.cap != Cap::Skip);
     fs.occs = kept;
     fs
 }

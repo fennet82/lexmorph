@@ -1,8 +1,9 @@
 use crate::config::{Config, Kind};
+use crate::core::decide::{Decision, Table, decide};
 use crate::core::scan::{Cap, Problem, Project};
 use crate::core::words::{HitKind, find, token};
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -31,6 +32,7 @@ pub enum Code {
     Unreadable,
     Internal,
     Rename,
+    NotEnabled,
 }
 
 impl Code {
@@ -50,6 +52,7 @@ impl Code {
             Code::Unreadable => "unreadable",
             Code::Internal => "internal",
             Code::Rename => "rename",
+            Code::NotEnabled => "not-enabled",
         }
     }
 }
@@ -102,16 +105,9 @@ pub fn apply_edits(src: &str, edits: &[Edit]) -> String {
     out
 }
 
-fn kinds_str<'a>(ks: impl IntoIterator<Item = &'a Kind>) -> String {
-    ks.into_iter()
-        .map(|k| k.as_str())
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 pub fn build(p: &Project, cfg: &Config) -> Plan {
     let (files, folders, rename_findings) = crate::core::paths::plan_renames(p, cfg);
-    let mut table: HashMap<&str, BTreeSet<Kind>> = HashMap::new();
+    let mut table = Table::new();
     for s in &p.scans {
         for o in &s.occs {
             if let Cap::Def(k) = o.cap {
@@ -179,39 +175,15 @@ pub fn build(p: &Project, cfg: &Config) -> Plan {
             let Some(first) = hits.first() else { continue };
             let at = s.line_col(o.range.start + first.range.start);
             let renames = hits.iter().any(|h| matches!(h.kind, HitKind::Rename(_)));
-            let kind = match o.cap {
-                Cap::Text(k) if rule.kinds.contains(&k) => k,
-                Cap::Text(_) => continue,
-                Cap::Include => continue,
-                Cap::Import => {
+            let kind = match decide(o.cap, t, &table, rule, cfg) {
+                Decision::Rename(k) => k,
+                Decision::Leave => continue,
+                Decision::Warn(code, msg) => {
                     if renames {
-                        let word = &t[first.range.clone()];
-                        warn(&mut plan, &s.rel, at, Code::Import, format!("import \"{t}\" contains \"{word}\"; imports are not renamed"));
+                        warn(&mut plan, &s.rel, at, code, msg);
                     }
                     continue;
                 }
-                Cap::Def(_) | Cap::Name => match table.get(t) {
-                    // ponytail: name-level decision, no scopes; same name = same decision project-wide
-                    None => {
-                        if renames {
-                            warn(&mut plan, &s.rel, at, Code::External, format!("\"{t}\" is not defined in the project; not renamed"));
-                        }
-                        continue;
-                    }
-                    Some(ks) if ks.is_subset(&rule.kinds) => match ks.first() {
-                        Some(&k) => k,
-                        None => continue,
-                    },
-                    Some(ks) if !ks.is_disjoint(&rule.kinds) => {
-                        if renames {
-                            let on = kinds_str(ks.intersection(&rule.kinds));
-                            let msg = format!("\"{t}\" is defined as {}; only {on} enabled; not renamed", kinds_str(ks));
-                            warn(&mut plan, &s.rel, at, Code::Ambiguous, msg);
-                        }
-                        continue;
-                    }
-                    Some(_) => continue,
-                },
             };
             for h in hits {
                 let abs = o.range.start + h.range.start..o.range.start + h.range.end;
@@ -239,7 +211,7 @@ pub fn build(p: &Project, cfg: &Config) -> Plan {
         if let Some(what) = crate::core::lang::Lang::from_path(&s.rel).and_then(|l| l.spec().contract) {
             let edits = plan.edits.get(&s.rel).cloned().unwrap_or_default();
             for e in edits.iter().filter(|e| !matches!(e.kind, Kind::Comment | Kind::Text)) {
-                let msg = format!("renaming \"{}\" changes a {what} contract", e.old);
+                let msg = format!("renaming \"{}\" changes the {what} contract", e.old);
                 warn(&mut plan, &s.rel, s.line_col(e.range.start), Code::Contract, msg);
             }
         }
@@ -264,7 +236,7 @@ pub fn build(p: &Project, cfg: &Config) -> Plan {
                 col: 0,
                 severity: Severity::Warning,
                 code: Code::Contract,
-                message: format!("renaming this file changes a {what} contract"),
+                message: format!("renaming this file changes the {what} contract"),
             });
         }
     }

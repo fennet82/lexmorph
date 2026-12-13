@@ -8,3 +8,6 @@
 (get_attr (identifier) @name)
 (comment) @text.comment
 (template_literal) @text.string
+; module inputs and .tfvars assignments set the variables of the same name
+((block (identifier) @_b (body (attribute (identifier) @name))) (#eq? @_b "module"))
+(config_file (body (attribute (identifier) @name)))

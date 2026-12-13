@@ -3,4 +3,4 @@ from = "bla"
 to = "hello"
 
 [files."**/Dockerfile*"]
-kinds = ["variable", "label", "comment"]
+kinds = ["variable", "label", "field", "comment"]

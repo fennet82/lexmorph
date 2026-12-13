@@ -11,3 +11,6 @@
 (field (name) @name)
 (comment) @text.comment
 (string_value) @text.string
+; query arguments and enum values used in operations
+(argument (name) @name)
+(enum_value) @name

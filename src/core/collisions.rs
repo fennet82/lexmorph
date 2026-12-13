@@ -32,7 +32,7 @@ pub fn collisions(p: &Project, cfg: &Config, plan: &Plan) -> Vec<Finding> {
         }
     }
     use rayon::prelude::*;
-    let is_ident = |c: Cap| matches!(c, Cap::Def(_) | Cap::Name);
+    let is_ident = |c: Cap| matches!(c, Cap::Def(_) | Cap::Name | Cap::Class);
     // plan.edits are sorted by start (see build)
     let edits_in = |s: &crate::core::scan::FileScan, r: &Range<usize>| -> &[Edit] {
         let all = plan.edits.get(&s.rel).map(Vec::as_slice).unwrap_or(&[]);
