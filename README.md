@@ -86,15 +86,16 @@ $ lexmorph run
 +getHelloById(1);
 
 src/bla/bla.ts
-  1:10  warning  "blaHelper" is not defined in the project; not renamed                  external
-  1:28  warning  import "bla-lib" contains "bla"; imports are not renamed                import
-  6:9   warning  possible match "bla" inside "tabla"; set match = "substring" to rename  possible
+  1:10  warning  "blaHelper" is not defined in the project; not renamed                        external
+  1:28  warning  import "bla-lib" contains "bla"; imports are not renamed                      import
+  6:9   warning  possible match "bla" inside "tabla"; set match = "substring" to rename        possible
+  6:16  warning  "bla" equals a renamed function, but string is not enabled here; not renamed  not-enabled
 
 renames:
   src/bla → src/hello
   src/bla/bla.ts → src/hello/hello.ts
 
-✖ 3 problems (0 errors, 3 warnings)
+✖ 4 problems (0 errors, 4 warnings)
 ```
 
 Read the warnings, then apply with `lexmorph run --write`. To undo, run `lexmorph run --write --reverse`.
@@ -181,7 +182,10 @@ matched by name across the project, so `bla` the function and every call to it c
 | `lexmorph languages` | Lists supported languages, their files, the kinds they produce, and what they embed. | 0 |
 
 Every command takes `-c/--config <file>` and `--format pretty|json`. `run` and `lint` also take
-`--reverse`, which uses the dictionary backwards (`to` → `from`). A config error exits with 2.
+`--reverse`, which uses the dictionary backwards (`to` → `from`). `LEXMORPH_CONFIG` and
+`LEXMORPH_FORMAT` set the same options from the environment. A config error prints the reason to
+stderr and exits with 2. Reports go to stdout, so `--format json` output can be piped straight
+into `jq`. The output of `verify` commands goes to stderr.
 
 `--format json` prints one object:
 
@@ -208,7 +212,8 @@ Every command takes `-c/--config <file>` and `--format pretty|json`. `run` and `
 
 | Code | Meaning |
 |---|---|
-| `external` | The name isn't defined anywhere in the project. It comes from a library, so it's not renamed. |
+| `not-enabled` | The name is renamed elsewhere but its kind isn't enabled for this file, or a string equals a renamed name (`getElementById("bla-name")`). Leaving it usually breaks something: enable the kind or fix it by hand. |
+| `external` | The name isn't defined anywhere in the project. It comes from a library, so it's not renamed. For `class="..."` tokens: no stylesheet defines the selector. |
 | `import` | A module or package import contains the word. Only relative path imports (`./bla`) are rewritten, and only when their target is renamed. |
 | `ambiguous` | The name is defined as several kinds and only some are enabled. |
 | `possible` | The word appears inside another word (`tabla`). Use `match = "substring"` to rename it. |
@@ -216,6 +221,7 @@ Every command takes `-c/--config <file>` and `--format pretty|json`. `run` and `
 | `contract` | A rename in SQL, GraphQL, Protobuf or Terraform changes something outside the repo: a database schema, an API, a wire format, infrastructure state. Plan a migration. |
 | `folder-scope` | A folder's name matches but it holds files no rule covers, so it can't move. |
 | `parse-error` | A file (or an embedded `<script>`/fence) has syntax errors and was skipped. |
+| `not-utf8` / `unreadable` | The file couldn't be read as UTF-8 text and was skipped. |
 
 ## Languages
 
@@ -266,28 +272,38 @@ Then ask Claude: *"set up lexmorph to rename bla to hello"*.
 ## Development
 
 ```sh
-cargo test       # unit tests + fixture round trips (forward, reverse, lint) per language group
-cargo clippy --all-targets
+cargo fmt --all --check
+cargo clippy --all-targets --all-features -- -D warnings   # lint policy: [workspace.lints]
+cargo test --all-targets --all-features                    # unit, in-process and fixture round trips
 ```
 
-- `src/words.rs`: word segmentation and case-preserving rendering
-- `src/scan.rs`: walking, parsing, query captures, embedded languages
-- `src/plan.rs`: kind decisions, collisions, warnings
-- `src/paths.rs`: file and folder renames, relative imports
-- `src/lang.rs`: the language table
+Coding rules live in [`CLAUDE.md`](CLAUDE.md). The layout:
+
+- `src/main.rs` → `src/lib.rs` (`run`) → `src/commands/` (one per subcommand) → `src/core/` (pure logic)
+- `src/core/scan.rs`, `capture.rs`: parsing, query captures, embedded languages
+- `src/core/decide.rs`: what one occurrence becomes (rename, leave, warn)
+- `src/core/plan.rs`, `collisions.rs`, `paths.rs`: the plan, collisions, file renames and imports
+- `src/core/words.rs`: word segmentation and case-preserving rendering
+- `src/core/lang.rs`: the language table
+- `src/io/`: output streams, color and report rendering
 - `queries/*.scm`: one tree-sitter query per language
 
 **Adding a language.**
 
-1. Add a grammar crate (`cargo add tree-sitter-x`).
-2. Add a row to `LANGS` in `src/lang.rs`.
+1. Add a grammar crate (`cargo add tree-sitter-x`), or vendor it (below).
+2. Add a row to `LANGS` in `src/core/lang.rs` and bump the array length.
 3. Write `queries/x.scm`. Capture names: `@def.<kind>` for definitions, `@name` for references,
-   `@text.<kind>` for strings/comments/prose, `@import`, `@classes`, and `@inject.<lang>` or
-   `@inject.content` + `@inject.lang` for embedded code. Captures starting with `_` are helpers for predicates.
+   `@names` for expressions whose identifiers are references, `@text.<kind>` for
+   strings/comments/prose, `@import` (flagged), `@include` (relative file paths, rewritten),
+   `@classes` (class/id tokens), `@skip` (never touch), and `@inject.<lang>` or
+   `@inject.content` + `@inject.lang` for embedded code. A `.trim` suffix strips sigils such as
+   `@` and `:`. Captures starting with `_` are helpers for predicates. The full table is in
+   [`CLAUDE.md`](CLAUDE.md#8-tree-sitter-queries).
 4. Add a fixture under `tests/fixtures/<x>/{input,expected}` and a `fixture_round_trip` test.
 
-**Vendored grammars.** Grammars without an up-to-date crate live in `grammars/`. Each folder has a
-`SOURCE` file with its upstream and commit. `build.rs` compiles them. Their `parser.c` is generated
+**Vendored grammars.** Grammars without an up-to-date crate live in the `grammars/` crate (the
+only place with `unsafe`: the FFI declarations). Each folder has a `SOURCE` file with its upstream
+and commit. `build.rs` compiles them. Their `parser.c` is generated
 by tree-sitter from the grammar's `grammar.js` and copied unmodified.
 
 **Releasing.** Bump `version` in `Cargo.toml`, merge to `main`, then run the **release** workflow

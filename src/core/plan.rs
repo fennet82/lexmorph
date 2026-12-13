@@ -104,7 +104,8 @@ pub fn build(p: &Project, cfg: &Config) -> Plan {
             let Some(first) = hits.first() else { continue };
             let at = s.line_col(o.range.start + first.range.start);
             let renames = hits.iter().any(|h| matches!(h.kind, HitKind::Rename(_)));
-            let kind = match decide(o.cap, t, &table, rule, cfg) {
+            let word = t.get(first.range.clone()).unwrap_or(t);
+            let kind = match decide(o.cap, t, word, &table, rule, cfg) {
                 Decision::Rename(k) => k,
                 Decision::Leave => continue,
                 Decision::Warn(code, msg) => {

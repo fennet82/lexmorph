@@ -33,8 +33,8 @@ fn kinds_str<'a>(ks: impl IntoIterator<Item = &'a Kind>) -> String {
         .join(", ")
 }
 
-/// Decides `t` (an occurrence's text, captured as `cap`) under `rule`.
-pub fn decide(cap: Cap, t: &str, table: &Table, rule: &Rule, cfg: &Config) -> Decision {
+/// Decides `t` (an occurrence's text, captured as `cap`, containing `word`) under `rule`.
+pub fn decide(cap: Cap, t: &str, word: &str, table: &Table, rule: &Rule, cfg: &Config) -> Decision {
     let renamed_somewhere = |ks: &BTreeSet<Kind>| cfg.rules.iter().any(|r| ks.is_subset(&r.kinds));
     let not_enabled = |what: &str| {
         let msg = format!("\"{t}\" is renamed where {what} is enabled, but not here; not renamed");
@@ -55,7 +55,10 @@ pub fn decide(cap: Cap, t: &str, table: &Table, rule: &Rule, cfg: &Config) -> De
             Some(_) | None => Decision::Leave,
         },
         Cap::Include | Cap::Skip => Decision::Leave,
-        Cap::Import => Decision::Warn(Code::Import, format!("import \"{t}\" is not renamed")),
+        Cap::Import => {
+            let msg = format!("import \"{t}\" contains \"{word}\"; imports are not renamed");
+            Decision::Warn(Code::Import, msg)
+        }
         Cap::Def(_) | Cap::Name | Cap::Class => {
             // ponytail: name-level decision, no scopes; same name = same decision project-wide
             let ks = table.get(t).map(|ks| space(cap, ks)).unwrap_or_default();
@@ -136,5 +139,16 @@ mod tests {
         ];
         let (_d, _p, pl) = plan_with(&files, ALL);
         assert_eq!(codes(&pl), vec![(1, 7, "not-enabled")]);
+    }
+
+    #[test]
+    fn import_warning_names_the_word() {
+        let files = [("a.ts", "import { x } from \"bla-lib\";\n")];
+        let (_d, _p, pl) = plan_with(&files, ALL);
+        let msgs: Vec<_> = pl.findings.iter().map(|f| f.message.as_str()).collect();
+        assert_eq!(
+            msgs,
+            ["import \"bla-lib\" contains \"bla\"; imports are not renamed"]
+        );
     }
 }
