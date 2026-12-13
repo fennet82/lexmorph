@@ -289,10 +289,10 @@ name = "lexmorph"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "cc",
  "clap",
  "globset",
  "ignore",
+ "lexmorph-grammars",
  "owo-colors",
  "rayon",
  "serde",
@@ -318,7 +318,6 @@ dependencies = [
  "tree-sitter-javascript",
  "tree-sitter-json",
  "tree-sitter-kotlin-ng",
- "tree-sitter-language",
  "tree-sitter-lua",
  "tree-sitter-md",
  "tree-sitter-php",
@@ -334,6 +333,14 @@ dependencies = [
  "tree-sitter-typescript",
  "tree-sitter-xml",
  "tree-sitter-yaml",
+]
+
+[[package]]
+name = "lexmorph-grammars"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
 ]
 
 [[package]]

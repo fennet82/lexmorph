@@ -1,8 +1,8 @@
 //! Compiles grammars vendored under `grammars/` (see each `SOURCE` file for provenance).
 fn main() {
-    println!("cargo:rerun-if-changed=grammars");
+    println!("cargo:rerun-if-changed=.");
     for name in ["scss", "less", "dockerfile", "astro", "vue"] {
-        let dir = std::path::Path::new("grammars").join(name);
+        let dir = std::path::Path::new(name);
         cc::Build::new()
             .include(&dir)
             .file(dir.join("parser.c"))

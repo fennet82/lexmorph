@@ -1,3 +1,4 @@
+use lexmorph_grammars::{ASTRO, DOCKERFILE, LESS, SCSS, VUE};
 use crate::config::Kind;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -73,25 +74,6 @@ pub static LANGS: &[LangSpec] = &[
     lang!("protobuf", ["proto"], [], [], Some("wire"), tree_sitter_proto::LANGUAGE, "proto.scm"),
     lang!("dockerfile", ["dockerfile"], ["Dockerfile"], ["Dockerfile."], None, DOCKERFILE, "dockerfile.scm"),
 ];
-
-// grammars compiled by build.rs from grammars/
-unsafe extern "C" {
-    fn tree_sitter_scss() -> *const ();
-    fn tree_sitter_less() -> *const ();
-    fn tree_sitter_dockerfile() -> *const ();
-    fn tree_sitter_vue() -> *const ();
-    fn tree_sitter_astro() -> *const ();
-}
-const SCSS: tree_sitter_language::LanguageFn =
-    unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_scss) };
-const LESS: tree_sitter_language::LanguageFn =
-    unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_less) };
-const VUE: tree_sitter_language::LanguageFn =
-    unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_vue) };
-const ASTRO: tree_sitter_language::LanguageFn =
-    unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_astro) };
-const DOCKERFILE: tree_sitter_language::LanguageFn =
-    unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_dockerfile) };
 
 static QUERIES: LazyLock<Vec<OnceLock<Query>>> =
     LazyLock::new(|| LANGS.iter().map(|_| OnceLock::new()).collect());
