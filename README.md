@@ -1,324 +1,481 @@
 # lexmorph
 
-Rename a word across a whole codebase, and only where you mean it.
+**Rename a word everywhere in a codebase, and only where you mean it.**
 
-```
-$ lexmorph run          # preview: diff + warnings, changes nothing
-$ lexmorph run --write  # apply
-```
+![lexmorph renaming bla to hello in a small TypeScript project](demo/demo.gif)
 
-`bla` → `hello` becomes `getBlaById` → `getHelloById`, `BLA_MAX` → `HELLO_MAX`, `bla-card` →
-`hello-card`, `src/bla/bla.ts` → `src/hello/hello.ts`, and `import "./bla/bla"` →
-`import "./hello/hello"`. Third-party names that only happen to contain the word (`blaHelper` from
-`bla-lib`) are left alone and reported.
+Tell lexmorph that `bla` is now called `hello`, and it changes `getBlaById` to `getHelloById`,
+`BLA_LIMIT` to `HELLO_LIMIT`, the folder `src/bla/` to `src/hello/`, and every
+`import "./bla/bla"` that points at it. It shows you the whole change first, and writes nothing
+until you say so.
 
-lexmorph is not search-and-replace. It parses every file with [tree-sitter](https://tree-sitter.github.io/),
-so it knows whether `bla` is a function, a type, a field, a string or a comment. It renames only the
-kinds you enable, refuses to run when a rename would collide with an existing name, and can run your
-compiler afterwards to prove nothing broke.
-
-- [Install](#install)
-- [Quick start](#quick-start)
-- [Configuration](#configuration)
-- [Kinds](#kinds)
+- [Why lexmorph](#why-lexmorph)
+- [Install](#install): [with internet](#with-internet-access), [air-gapped](#air-gapped-machines), [from source](#from-source)
+- [Your first rename](#your-first-rename)
 - [Commands](#commands)
-- [What gets renamed, what gets reported](#what-gets-renamed-what-gets-reported)
+- [Configuration](#configuration)
+- [Reading the report](#reading-the-report)
 - [Languages](#languages)
-- [CI: keep the old word out](#ci-keep-the-old-word-out)
-- [Claude Code plugin](#claude-code-plugin-generate-the-config)
+- [Keep the old word out in CI](#keep-the-old-word-out-in-ci)
+- [Let Claude Code write the config](#let-claude-code-write-the-config)
 - [Development](#development)
+
+## Why lexmorph
+
+Renaming a concept across a real project is tedious and risky. A product gets renamed, a
+domain term turns out to be wrong, or a team agrees `customer` should have been `account`.
+Now that one word is hiding in hundreds of files:
+
+- in every casing: `account`, `Account`, `ACCOUNT`, `accountId`, `account_id`, `account-card`
+- in file and folder names, and in the imports that point at them
+- in names that only *look* related: `accountsLib.accountCount` belongs to a library you don't
+  control, and `tabla` merely contains `bla`
+
+Find-and-replace can't tell these apart. An IDE rename handles one symbol in one language at a
+time. lexmorph sits in between. It parses every file with [tree-sitter](https://tree-sitter.github.io/),
+so it knows whether `bla` is a function, a type, a field, a string or a comment, and you decide
+which of those get renamed.
+
+What you get:
+
+- **Case is kept.** `bla`, `Bla` and `BLA` become `hello`, `Hello` and `HELLO`. `bla_count`
+  becomes `hello_count`, and multi-word terms work too: `user id` → `account key` turns `userId`
+  into `accountKey`.
+- **Files, folders and imports move together.** `src/bla/bla.ts` → `src/hello/hello.ts`, and
+  `import "./bla/bla"` follows.
+- **Libraries are left alone.** A name your project never defines, or a member of a library
+  import, is reported instead of renamed.
+- **Nothing is overwritten by surprise.** If `hello` already exists, or a new file path is
+  taken, lexmorph refuses and tells you where.
+- **A dry run comes first.** `lexmorph run` shows a diff. `lexmorph run --write` applies it.
+- **It can prove nothing broke.** Give a rule a `verify` command, such as `cargo check` or
+  `npx tsc --noEmit`, and it runs after the write.
+- **It can be undone.** `--reverse` uses the dictionary backwards. Every week, CI renames real
+  open-source projects, builds and tests them, renames them back, and checks they match the
+  original byte for byte.
+
+It covers 38 languages and formats, from TypeScript, Rust and Python to Vue, SQL, YAML,
+Dockerfiles and Markdown.
 
 ## Install
 
-**Prebuilt binary.** Download from the
-[Releases](https://github.com/fennet82/lexmorph/releases) page for Linux (static, x86_64/arm64),
-macOS (x86_64/arm64) or Windows (x86_64/arm64). Then unpack it and put it on your `PATH`:
+lexmorph is one self-contained binary. It needs no runtime and makes no network calls.
+
+### With internet access
+
+Download the archive for your platform from the
+[Releases](https://github.com/fennet82/lexmorph/releases) page:
+
+| Platform | Archive |
+|---|---|
+| Linux x86_64 / arm64 (static, any distribution) | `lexmorph-vX.Y.Z-x86_64-unknown-linux-musl.tar.gz` / `…-aarch64-unknown-linux-musl.tar.gz` |
+| macOS Intel / Apple silicon | `…-x86_64-apple-darwin.tar.gz` / `…-aarch64-apple-darwin.tar.gz` |
+| Windows x86_64 / arm64 | `…-x86_64-pc-windows-msvc.tar.gz` / `…-aarch64-pc-windows-msvc.tar.gz` |
+
+Unpack it and put the binary on your `PATH`:
 
 ```sh
 tar -xzf lexmorph-vX.Y.Z-x86_64-unknown-linux-musl.tar.gz
 sudo mv lexmorph /usr/local/bin/
+lexmorph --version
 ```
 
-**From source** (Rust 1.100+ and a C compiler):
+With the GitHub CLI: `gh release download --repo fennet82/lexmorph --pattern '*x86_64-unknown-linux-musl*'`.
+
+Or build it with Cargo (Rust 1.100+ and a C compiler):
 
 ```sh
 cargo install --git https://github.com/fennet82/lexmorph lexmorph
 ```
 
-## Quick start
+### Air-gapped machines
 
-Put a `lexmorph.toml` at the root of the project:
+Nothing extra is needed on the offline side. The Linux builds are statically linked, so they run
+on any distribution, and lexmorph never reaches the network.
+
+1. On a connected machine, download the archive for the *target* machine's platform (see the
+   table above) and record its checksum:
+
+   ```sh
+   sha256sum lexmorph-vX.Y.Z-x86_64-unknown-linux-musl.tar.gz > lexmorph.sha256
+   ```
+
+2. Move both files across with whatever your site allows: removable media, a transfer
+   gateway, an internal artifact store.
+
+3. On the air-gapped machine, check the archive arrived intact, then install it:
+
+   ```sh
+   sha256sum -c lexmorph.sha256
+   tar -xzf lexmorph-vX.Y.Z-x86_64-unknown-linux-musl.tar.gz
+   sudo mv lexmorph /usr/local/bin/      # or ~/.local/bin, no root needed
+   ```
+
+If your site requires building from source, vendor the dependencies on the connected side.
+The offline machine then needs only the Rust toolchain from `rust-toolchain.toml` and a C
+compiler:
+
+```sh
+# connected machine
+git clone https://github.com/fennet82/lexmorph && cd lexmorph
+mkdir -p .cargo && cargo vendor --locked > .cargo/config.toml
+cd .. && tar -czf lexmorph-src.tar.gz lexmorph
+
+# air-gapped machine
+tar -xzf lexmorph-src.tar.gz && cd lexmorph
+cargo build --release --offline --locked -p lexmorph
+# the binary is at target/release/lexmorph
+```
+
+### From source
+
+```sh
+git clone https://github.com/fennet82/lexmorph && cd lexmorph
+cargo build --release -p lexmorph
+```
+
+The tree-sitter grammars are C code compiled at build time, so a C compiler (`cc`, `clang` or
+MSVC) must be installed. Nothing else is required.
+
+## Your first rename
+
+The demo above uses the project in [`demo/project`](demo/project). Here it is step by step.
+
+**1. The code.** The word `bla` appears as a folder, a file, an interface, a field, a function,
+a constant and a comment. It also appears in a library import that isn't ours:
+
+```ts
+// src/bla/bla.ts
+import { blaHelper } from "bla-lib";
+
+// bla: looks up one record
+export interface BlaOptions {
+  blaCount: number;
+}
+
+export function getBlaById(id: number): BlaOptions {
+  return { blaCount: blaHelper(id) };
+}
+```
+
+```ts
+// src/main.ts
+import { getBlaById } from "./bla/bla";
+
+const BLA_LIMIT = 10;
+console.log(getBlaById(BLA_LIMIT).blaCount);
+```
+
+**2. The config.** Put a `lexmorph.toml` at the project root. It sets the word, which files
+to look at, and what may change in them:
 
 ```toml
 [[words]]
 from = "bla"
 to = "hello"
 
-[files."**/*.ts"]
-kinds = ["function", "type", "variable", "parameter", "field", "label", "comment", "file", "folder"]
+[files."src/**/*.ts"]
+kinds = ["function", "type", "variable", "field", "comment", "file", "folder"]
 ```
 
-Preview:
+**3. Preview.** `lexmorph run` changes nothing. It prints the diff, the file moves, and
+everything it decided *not* to touch:
 
-```
+```diff
 $ lexmorph run
 --- a/src/bla/bla.ts
 +++ b/src/hello/hello.ts
-@@ -1,6 +1,6 @@
+@@ -1,10 +1,10 @@
  import { blaHelper } from "bla-lib";
--export interface BlaOptions { blaCount: number }
--export const bla = (BLA: string) => { Bla: BLA };
--export function getBlaById(id: number): BlaOptions { return { blaCount: id }; }
--// bla is the main entry
-+export interface HelloOptions { helloCount: number }
-+export const hello = (HELLO: string) => { Hello: HELLO };
-+export function getHelloById(id: number): HelloOptions { return { helloCount: id }; }
-+// hello is the main entry
- const tabla = "bla";
+
+-// bla: looks up one record
+-export interface BlaOptions {
+-  blaCount: number;
++// hello: looks up one record
++export interface HelloOptions {
++  helloCount: number;
+ }
+
+-export function getBlaById(id: number): BlaOptions {
+-  return { blaCount: blaHelper(id) };
++export function getHelloById(id: number): HelloOptions {
++  return { helloCount: blaHelper(id) };
+ }
 --- a/src/main.ts
 +++ b/src/main.ts
-@@ -1,3 +1,3 @@
--import { bla, getBlaById } from "./bla/bla";
--bla("x");
--getBlaById(1);
-+import { hello, getHelloById } from "./hello/hello";
-+hello("x");
-+getHelloById(1);
+@@ -1,4 +1,4 @@
+-import { getBlaById } from "./bla/bla";
++import { getHelloById } from "./hello/hello";
 
+-const BLA_LIMIT = 10;
+-console.log(getBlaById(BLA_LIMIT).blaCount);
++const HELLO_LIMIT = 10;
++console.log(getHelloById(HELLO_LIMIT).helloCount);
+```
+
+```text
 src/bla/bla.ts
-  1:10  warning  "blaHelper" is not defined in the project; not renamed                        external
-  1:28  warning  import "bla-lib" contains "bla"; imports are not renamed                      import
-  6:9   warning  possible match "bla" inside "tabla"; set match = "substring" to rename        possible
-  6:16  warning  "bla" equals a renamed function, but string is not enabled here; not renamed  not-enabled
+  1:10  warning  "blaHelper" is not defined in the project; not renamed    external
+  1:28  warning  import "bla-lib" contains "bla"; imports are not renamed  import
+  9:22  warning  "blaHelper" is not defined in the project; not renamed    external
 
 renames:
   src/bla → src/hello
   src/bla/bla.ts → src/hello/hello.ts
 
-✖ 4 problems (0 errors, 4 warnings)
+✖ 3 problems (0 errors, 3 warnings)
 ```
 
-Read the warnings, then apply with `lexmorph run --write`. To undo, run `lexmorph run --write --reverse`.
+The warnings show judgement, not failure. `blaHelper` and `bla-lib` belong to a library, so
+renaming them would break the build.
 
-> Don't want to write the config by hand? The [Claude Code plugin](#claude-code-plugin-generate-the-config)
-> analyzes the repository and writes it for you.
+**4. Apply.** `lexmorph run --write` writes the change. Every edited file is written to a staged
+copy first, so if writing fails, no file has changed. Then files and folders move. Afterwards the
+tree is:
 
-## Configuration
-
-`lexmorph.toml` (or pass `-c path/to/config.toml`). Top-level keys must come before the first
-`[[words]]` or `[files.…]` table: that's a TOML rule.
-
-```toml
-# Exact tokens that contain the word but must never change.
-keep = ["BlaLegacyClient"]
-
-# More paths to skip entirely, as globs relative to the project root.
-exclude = ["**/migrations/**", "**/generated/**"]
-
-# Allow a word to be both renamed and a rename target (chains and swaps). Off by default.
-allow_chains = false
-
-# The dictionary. Several pairs are fine.
-[[words]]
-from = "bla"
-to = "hello"
-
-[[words]]
-from = "user id"        # multi-word: matches userId, user_id, USER_ID, get_user_id, user-id
-to = "account key"
-
-# Rules: glob → what to rename. The FIRST matching glob wins, so put specific globs first.
-[files."helm/**/*.{yaml,yml}"]
-kinds = ["field"]
-
-[files."**/*.{ts,tsx,js,jsx}"]
-kinds = ["function", "type", "variable", "parameter", "field", "label", "comment", "file", "folder"]
-match = "segment"                 # default; or "substring"
-verify = "npx tsc --noEmit"       # runs after --write; failure → exit 1
-
-[files."**/*.{css,scss,less}"]
-kinds = ["selector", "variable", "function", "file"]
+```text
+src/main.ts
+src/hello/hello.ts
 ```
 
-| Key | Meaning |
-|---|---|
-| `words` | Required. `from`/`to` are ASCII letters and digits; spaces separate the words of a multi-word term. Each `from` appears once, and no two `from` words share a `to` (either would make `--reverse` impossible). A word on both sides is a chain or swap, refused unless `allow_chains` is set. |
-| `keep` | Exact tokens never renamed. This is how you accept a collision you meant. |
-| `allow_chains` | `true` allows chains (`bla` → `hello`, `hello` → `cat`) and swaps (`bla` ↔ `hello`). Each word is renamed once, in one pass, so `bla` becomes `hello`, never `cat`. Each chain is reported as a `chain` warning, because afterwards `lint` flags the new `hello` names as leftovers. Default `false`: the config is rejected. |
-| `exclude` | Extra globs to skip. They add to the defaults in [`crates/config/default.toml`](crates/config/default.toml): `.git/`, lockfiles, `*.min.js`, `*.min.css`, `*.map`, `node_modules/`, `vendor/`. `.gitignore` is respected too, even outside git. |
-| `files."<glob>"` | A rule. Files that match no rule are never read or renamed. |
-| `kinds` | What this rule may rename. See [Kinds](#kinds). |
-| `match` | `segment` (default) renames whole identifier segments: `getBlaById` yes; `tabla` is reported as `possible`. `substring` renames inside words too. |
-| `verify` | A shell command run from the project root after `--write`. Its output goes to stderr. It runs with your permissions: read the `verify` lines before running `--write` on a config you didn't write. |
-
-**Case is preserved.** `bla`/`Bla`/`BLA` become `hello`/`Hello`/`HELLO`. Separators follow the
-identifier: `user_id` → `account_key`, `userId` → `accountKey`, `USER_ID` → `ACCOUNT_KEY`. Mixed
-case such as `bLa` is reported (`mixed-case`) and not renamed.
-
-## Kinds
-
-| Kind | What it covers |
-|---|---|
-| `function` | functions, methods, mixins, RPCs |
-| `type` | classes, interfaces, structs, enums, type aliases, messages, tables |
-| `variable` | variables, constants, CSS custom properties, `$scss`/`@less` variables, Terraform names |
-| `parameter` | function parameters |
-| `field` | properties, struct fields, object keys, JSON/YAML/TOML/INI/XML keys, env var names |
-| `label` | statement labels, Dockerfile stage names |
-| `selector` | CSS class and id selectors, and the matching `class`/`id`/`className` values in markup |
-| `string` | string contents (URLs, log messages, keys sent over the wire): off unless you ask |
-| `comment` | comments |
-| `text` | prose: Markdown, HTML text |
-| `file` | file names (and the relative imports that point at them) |
-| `folder` | folder names |
-
-An identifier is renamed only if **every** kind it is defined as is enabled. Definitions and uses are
-matched by name across the project, so `bla` the function and every call to it change together.
+**5. Undo**, if you change your mind: `lexmorph run --write --reverse`.
 
 ## Commands
 
 | Command | What it does | Exit code |
 |---|---|---|
-| `lexmorph run [PATH]` | Plans the rename and prints the diff, warnings and errors. Changes nothing. | 1 if there are errors |
-| `lexmorph run --write` | Applies the plan, then runs each rule's `verify`. Refuses if there are errors. Every edited file is written to a staged copy first, so a failed write changes nothing; files are then moved into place. | 1 on errors or failed verify |
-| `lexmorph lint [PATH]` | Reports every place that still uses the `from` word (each is an error). | 1 if any |
-| `lexmorph lint --fix` | Renames them. | 1 on errors |
-| `lexmorph languages` | Lists supported languages, their files, the kinds they produce, and what they embed. | 0 |
+| `lexmorph run [PATH]` | Plans the rename and prints the diff, file moves and findings. Writes nothing. | `1` if there are errors |
+| `lexmorph run --write` | Applies the plan, then runs each rule's `verify` command. Refuses to write while there are errors. | `1` on errors or a failed `verify` |
+| `lexmorph lint [PATH]` | Lists every place that still uses the old word, each as an error. Run it in CI after a rename. | `1` if any are found |
+| `lexmorph lint --fix` | Renames what `lint` found. | `1` on errors |
+| `lexmorph languages` | Lists the supported languages, the files they match, the kinds they produce and the languages they embed. | `0` |
 
-Every command takes `-c/--config <file>` and `--format pretty|json`. `run` and `lint` also take
-`--reverse`, which uses the dictionary backwards (`to` → `from`). `LEXMORPH_CONFIG` and
-`LEXMORPH_FORMAT` set the same options from the environment. A config error prints the reason to
-stderr and exits with 2. Reports go to stdout, so `--format json` output can be piped straight
-into `jq`. The output of `verify` commands goes to stderr.
+`PATH` defaults to the current directory.
 
-`--format json` prints one object:
+- `run` and `lint` read `PATH/lexmorph.toml`. Use `-c/--config <file>` to point elsewhere.
+- `--reverse` uses the dictionary backwards (`to` → `from`).
+- `--format json` prints one JSON object instead of the text report (also for `languages`).
+- The environment variables `LEXMORPH_CONFIG` and `LEXMORPH_FORMAT` set the same options.
+- Exit code `2` means the config or the command line is invalid; the reason goes to stderr.
+- Reports go to stdout and `verify` output to stderr, so `lexmorph run --format json | jq`
+  always gets clean JSON.
+
+The JSON report:
 
 ```json
 {
   "findings": [{ "path": "src/a.ts", "line": 1, "col": 14, "severity": "error", "code": "collision", "message": "…" }],
-  "verify": [],
+  "verify": [{ "cmd": "npx tsc --noEmit", "ok": true }],
   "edits": { "src/a.ts": [{ "range": { "start": 6, "end": 9 }, "old": "bla", "new": "hello", "kind": "function" }] },
   "files": { "src/bla/bla.ts": "src/hello/hello.ts" },
   "folders": { "src/bla": "src/hello" }
 }
 ```
 
-## What gets renamed, what gets reported
+## Configuration
 
-**Errors** block `--write`:
+A fuller `lexmorph.toml`. Top-level keys come before the first `[[words]]` or `[files…]`
+table, as TOML requires:
 
-| Code | Meaning | Fix |
+```toml
+# Tokens that contain the word but must never change.
+keep = ["BlaLegacyClient", "Retry-After"]
+
+# More paths to skip, as globs from the project root.
+exclude = ["**/migrations/**", "**/generated/**"]
+
+# The dictionary. As many pairs as you like.
+[[words]]
+from = "bla"
+to = "hello"
+
+[[words]]
+from = "user id"          # two words: matches userId, user_id, USER_ID, user-id
+to = "account key"
+
+# Rules: which files, and what may change in them. The FIRST matching glob wins,
+# so put the specific ones first. Files no rule matches are never read.
+[files."helm/**/*.{yaml,yml}"]
+kinds = ["field"]
+
+[files."**/*.{ts,tsx,js,jsx}"]
+kinds = ["function", "type", "variable", "parameter", "field", "comment", "file", "folder"]
+verify = "npx tsc --noEmit"     # runs after --write; failing it fails the command
+
+[files."**/*.{css,scss,less}"]
+kinds = ["selector", "variable", "file"]
+```
+
+| Key | Meaning |
+|---|---|
+| `words` | Required. `from` and `to` are ASCII letters and digits; a space separates the words of a multi-word term. Each `from` may appear once, and no two `from` words may share a `to`: `--reverse` could not undo either. |
+| `keep` | Exact tokens that are never renamed. This is also how you accept a collision on purpose. |
+| `exclude` | Extra globs to skip. `.gitignore` is respected too, even outside git. |
+| `allow_chains` | Lets a word be both renamed and a rename target: a chain (`bla` → `hello`, `hello` → `cat`) or a swap (`bla` ↔ `hello`). Each word is renamed once, in one pass, and each chain is reported as a warning. Off by default, which rejects the config. |
+| `match` | `segment` (the default) renames whole parts of an identifier: `getBlaById` yes, `tabla` no (reported as `possible`). `substring` renames inside words too. Set it at the top for every rule, or inside one rule. |
+| `files."<glob>"` | A rule. `kinds` says what may be renamed in these files (see below). |
+| `verify` | A shell command run from the project root after `--write`. It runs with your permissions, so read it before running `--write` on a config someone else wrote. |
+| `max_injection_depth` | How deep code inside code is parsed, as in a `<script>` in HTML in Markdown. |
+| `[languages.<name>]` | Adds file patterns to a language: `[languages.typescript]` with `extensions = ["tsm"]`. |
+
+**Defaults are a file you can read.** Everything not set in your config comes from
+[`crates/config/default.toml`](crates/config/default.toml): the excludes (`.git/`, lockfiles,
+`node_modules/`, `vendor/`, minified bundles), each language's extensions and file names, and
+the default value of every key above. Your `exclude` and `[languages.…]` entries add to these
+defaults. Every other key replaces its default.
+
+### Kinds
+
+| Kind | What it covers |
+|---|---|
+| `function` | functions, methods, mixins, RPCs |
+| `type` | classes, interfaces, structs, enums, type aliases, messages, tables |
+| `variable` | variables, constants, CSS custom properties, `$scss` / `@less` variables, Terraform names |
+| `parameter` | function parameters |
+| `field` | properties, struct fields, object keys, JSON / YAML / TOML / INI / XML keys, env var names |
+| `label` | statement labels, Dockerfile stage names |
+| `selector` | CSS classes and ids, and the matching `class` / `id` / `className` values in markup |
+| `string` | the inside of string literals: off unless you ask, since strings often go over the wire |
+| `comment` | comments |
+| `text` | prose in Markdown and HTML |
+| `file` | file names, and the relative imports that point at them |
+| `folder` | folder names |
+
+A name is renamed only if **every** kind it is defined as is enabled. Definitions and uses are
+matched by name across the whole project, so the function `bla` and every call to it change
+together.
+
+## Reading the report
+
+**Errors** stop `--write`:
+
+| Code | Meaning | What to do |
 |---|---|---|
-| `collision` | The new name already exists (`hello` is already defined), or the target would clash. | Rename it by hand first, or add it to `keep`. |
-| `target-exists` | A file or folder rename would overwrite an existing path. | Move it first. |
+| `collision` | The new name already exists (`hello` is defined somewhere), or two renames would produce the same name. | Rename the existing one by hand first, or add it to `keep`. |
+| `target-exists` | A file or folder rename would overwrite an existing path. | Move it out of the way first. |
 
-**Warnings** are things lexmorph deliberately did not touch:
+**Warnings** are places lexmorph deliberately left alone. Read them: each is a judgement call
+you may want to make differently.
 
 | Code | Meaning |
 |---|---|
-| `not-enabled` | The name is renamed elsewhere but its kind isn't enabled for this file, or a string equals a renamed name (`getElementById("bla-name")`). Leaving it usually breaks something: enable the kind or fix it by hand. |
-| `external` | The name isn't defined anywhere in the project. It comes from a library, so it's not renamed. For `class="..."` tokens: no stylesheet defines the selector. Also a member reached through a library import (`chart.options.blaCount` after `import { chart } from "chart-lib"`) in TypeScript, JavaScript and Python. |
-| `import` | A module or package import contains the word. Only relative path imports (`./bla`) are rewritten, and only when their target is renamed. |
+| `external` | The name isn't defined anywhere in the project, so it comes from a library. Also used for a member reached through a library import (`chart.options.blaCount` after `import { chart } from "chart-lib"`), and for a `class="…"` token no stylesheet defines. |
+| `import` | A package import contains the word. Only relative imports (`./bla`) are rewritten, and only when their target moves. |
+| `not-enabled` | The name is renamed elsewhere, but its kind is off in this file; or a string exactly equals a renamed name (`getElementById("bla-card")`). Leaving it usually breaks something: enable the kind or fix it by hand. |
 | `ambiguous` | The name is defined as several kinds and only some are enabled. |
-| `possible` | The word appears inside another word (`tabla`). Use `match = "substring"` to rename it. |
-| `mixed-case` | `bLa`-style casing; renamed by hand. |
-| `contract` | A rename in SQL, GraphQL, Protobuf or Terraform changes something outside the repo: a database schema, an API, a wire format, infrastructure state. Plan a migration. |
-| `folder-scope` | A folder's name matches but it holds files no rule covers, so it can't move. |
-| `parse-error` | A file (or an embedded `<script>`/fence) has syntax errors and was skipped. |
-| `not-utf8` / `unreadable` | The file couldn't be read as UTF-8 text and was skipped. |
-| `chain` | `allow_chains` is on and a word is both renamed and a rename target. `lint` will report the new names as leftovers. |
+| `possible` | The word sits inside another word (`tabla`). Set `match = "substring"` to rename those. |
+| `mixed-case` | Casing like `bLa` that has no safe rendering. Rename it by hand. |
+| `contract` | A rename in SQL, GraphQL, Protobuf or Terraform reaches outside the repository: a database schema, an API, a wire format, infrastructure state. Plan a migration. |
+| `folder-scope` | A folder's name matches, but it holds files no rule covers, so it can't move. |
+| `parse-error` | A file, or an embedded `<script>` or code fence, has syntax errors and was skipped. |
+| `not-utf8`, `unreadable` | The file isn't readable UTF-8 text and was skipped. |
+| `chain` | `allow_chains` is on and a word is both renamed and a target. `lint` will report the new names as leftovers. |
 
 ## Languages
 
-Run `lexmorph languages` for the live list. It currently covers:
+`lexmorph languages` prints the live list. Today:
 
 | Group | Languages |
 |---|---|
-| Code | TypeScript, TSX, JavaScript/JSX, Go, Rust, Java, C#, Python, C, C++, Kotlin, Swift, PHP, Ruby, Bash, Scala, Dart, Lua, Elixir |
-| Markup | HTML, Vue, Svelte, Astro: `<script>`, `<style>` and Astro frontmatter are parsed in their own language (`lang="ts"`, `lang="scss"` respected) |
+| Code | TypeScript, TSX, JavaScript / JSX, Go, Rust, Java, C#, Python, C, C++, Kotlin, Swift, PHP, Ruby, Bash, Scala, Dart, Lua, Elixir |
+| Markup | HTML, Vue, Svelte, Astro: `<script>`, `<style>` and frontmatter are parsed in their own language, honoring `lang="ts"` or `lang="scss"` |
 | Style | CSS, SCSS, Less |
-| Data | JSON/JSONC, YAML, TOML, INI, XML (`.csproj`, `.svg`, …), `.env` |
-| Docs | Markdown: code fences (` ```ts `) are parsed in their language |
-| Contract | SQL, GraphQL, Protobuf, Terraform/HCL (renames emit `contract` warnings) |
-| Infra | Dockerfile |
+| Data | JSON / JSONC, YAML, TOML, INI, XML (`.csproj`, `.svg`, …), `.env` |
+| Docs | Markdown: fenced code (` ```ts `) is parsed in its language |
+| Contracts | SQL, GraphQL, Protobuf, Terraform / HCL: renames here raise `contract` warnings |
+| Infrastructure | Dockerfile |
 
-Embedded code uses the host file's rule. For example, the `.vue` rule's kinds apply to its `<script>`.
+Embedded code follows the rule of the file it sits in: the `.vue` rule's kinds apply to its
+`<script>`. To have an unusual extension recognized, add it under `[languages.<name>]` in your
+config.
 
-## CI: keep the old word out
+## Keep the old word out in CI
 
-After the rename lands, stop new code from bringing the old word back:
+Once the rename has landed, stop new code from bringing the old word back:
 
 ```yaml
 - run: lexmorph lint
 ```
 
-`lint` exits 1 and lists every new occurrence. `lexmorph lint --fix` renames them.
+`lint` exits `1` and lists every new occurrence. `lexmorph lint --fix` renames them.
 
-## Claude Code plugin: generate the config
+## Let Claude Code write the config
 
-This repository is also a Claude Code plugin marketplace. The `lexmorph-config` skill analyzes the
-current repository and builds the config step by step. It:
+This repository is also a Claude Code plugin. Its `lexmorph-config` skill looks at your
+repository and builds the config with you. It:
 
-- inventories languages
+- lists your languages
 - excludes migrations and generated code
 - picks `verify` commands from your toolchains
-- writes rules with safe default kinds
-- works through every collision with you until the dry run is clean
+- starts every rule from safe kinds
+- works through each collision with you until the dry run is clean
 
 It never applies the rename itself.
 
-```
+```text
 /plugin marketplace add fennet82/lexmorph
 /plugin install lexmorph@lexmorph
 ```
 
-Then ask Claude: *"set up lexmorph to rename bla to hello"*.
+Then ask: *"set up lexmorph to rename bla to hello"*.
 
 ## Development
 
+You need the Rust toolchain pinned in `rust-toolchain.toml` (rustup installs it on first use)
+and a C compiler. The rules for all code here, including the mandatory
+[Microsoft Pragmatic Rust Guidelines](https://microsoft.github.io/rust-guidelines/), are in
+[`CLAUDE.md`](CLAUDE.md).
+
+**The checks.** CI runs these, plus `cargo audit`, on every push. All must pass before a
+commit:
+
 ```sh
 cargo fmt --all --check
-cargo clippy --all-targets --all-features   # every lint is denied in [workspace.lints]
-cargo test --all-targets --all-features     # unit, in-process and fixture round trips
-cargo bench --bench pipeline                # scan + plan timing; run before and after hot-path changes
+cargo clippy --all-targets --all-features   # every lint is denied, complexity included
+cargo test --all-targets --all-features     # unit, property, in-process and fixture round trips
 ```
 
-CI runs the first three plus `cargo audit` on every push. Coding rules, including the mandatory
-[Microsoft Pragmatic Rust Guidelines](https://microsoft.github.io/rust-guidelines/), live in
-[`CLAUDE.md`](CLAUDE.md). The layout, under `crates/lexmorph/`:
+`cargo bench --bench pipeline` times scan and plan over 400 files. Run it before and after any
+change to the hot path, and keep an optimization only if it measurably helps.
 
-- `src/main.rs` → `src/lib.rs` (`run`) → `src/commands/` (one per subcommand) → `src/core/` (pure logic)
-- `src/core/scan.rs`, `capture.rs`: parsing, query captures, embedded languages
-- `src/core/decide.rs`: what one occurrence becomes (rename, leave, warn)
-- `src/core/plan/`, `collisions.rs`, `paths.rs`: the plan, collisions, file renames and imports
-- `src/core/words.rs`: word segmentation and case-preserving rendering
-- `src/core/lang.rs`: the language table
-- `src/io/`: output streams, color and report rendering
-- `queries/*.scm`: one tree-sitter query per language
-- `tests/`, `benches/`: public-API tests, fixtures and the benchmark
+**How the code is laid out.** One crate per step of the pipeline, under `crates/`. Each crate
+depends only on the ones before it:
+
+| Crate | Responsibility |
+|---|---|
+| `words` | Splitting identifiers into words and rendering a rename in the right case. No parsing. |
+| `config` | `lexmorph.toml`, validated once; `default.toml` and the language patterns. |
+| `grammars` | Vendored C grammars that have no up-to-date crate. The only crate with `unsafe` (the FFI declarations). Each folder's `SOURCE` file names its upstream commit. |
+| `scan` | Files → occurrences: walking the project, running each language's tree-sitter query (`queries/*.scm`), parsing embedded code. |
+| `plan` | Occurrences → changes: what each occurrence becomes, collisions, file and folder moves, writing and `verify`. |
+| `lexmorph` | The command line: argument parsing, the commands, and the text and JSON reports. |
 
 **Adding a language.**
 
-1. Add the grammar crate to `[workspace.dependencies]` and `crates/lexmorph/Cargo.toml`, or vendor it (below).
-2. Add a row to `LANGS` in `src/core/lang.rs` and bump the array length.
-3. Write `queries/x.scm`. Capture names: `@def.<kind>` for definitions, `@name` for references,
-   `@names` for expressions whose identifiers are references, `@text.<kind>` for
-   strings/comments/prose, `@import` (flagged), `@include` (relative file paths, rewritten),
-   `@classes` (class/id tokens), `@skip` (never touch), and `@inject.<lang>` or
-   `@inject.content` + `@inject.lang` for embedded code. A `.trim` suffix strips sigils such as
-   `@` and `:`. Captures starting with `_` are helpers for predicates. The full table is in
-   [`CLAUDE.md`](CLAUDE.md#8-tree-sitter-queries).
-4. Add a fixture under `tests/fixtures/<x>/{input,expected}` and a `fixture_round_trip` test.
+1. Add its grammar crate to `[workspace.dependencies]` and to `crates/scan/Cargo.toml`, or
+   vendor it in `crates/grammars`.
+2. Add a row to `LANGS` in `crates/scan/src/language.rs` (and bump the array length), and add
+   its `[languages.<name>]` patterns to `crates/config/default.toml`.
+3. Write `crates/scan/queries/<name>.scm`. The capture names (`@def.<kind>`, `@name`,
+   `@import`, `@external`, …) are listed in [`CLAUDE.md`](CLAUDE.md#8-tree-sitter-queries).
+4. Add a fixture under `crates/lexmorph/tests/fixtures/<name>/{input,expected}` with a
+   `fixture_round_trip` test.
 
-**Vendored grammars.** Grammars without an up-to-date crate live in `crates/lexmorph-grammars`
-(the only place with `unsafe`: the FFI declarations). Each folder has a `SOURCE` file with its
-upstream and commit. `build.rs` compiles them. Their `parser.c` is generated by tree-sitter from
-the grammar's `grammar.js` and copied unmodified.
+**Testing on real projects.** The [real repos](.github/workflows/real-repos.yml) workflow runs
+weekly and on demand. It renames a word across pinned open-source projects
+(`rust-lang/log`, `sindresorhus/ky`), runs each project's own build and tests, renames the word
+back, and requires the result to match the original exactly. Each project's config is in
+`.github/real-repos/`.
 
-**Releasing.** Never edit the version by hand: the tag is its only source. Run the **release**
-workflow (Actions → release → Run workflow, or `gh workflow run release.yml -f tag=vX.Y.Z`). It:
+**Re-recording the demo.** Install [VHS](https://github.com/charmbracelet/vhs), which needs
+`ttyd` and `ffmpeg`, then run `vhs demo/demo.tape` from the repository root. The tape builds
+lexmorph, works on a temporary copy of `demo/project`, and writes `demo/demo.gif`.
 
-1. writes the version into `Cargo.toml`, `Cargo.lock` and the plugin manifest, tests, and commits
-   `release: vX.Y.Z` to `main`
-2. builds Linux (musl), macOS and Windows binaries for x86_64 and arm64 from that commit
-3. publishes them as assets of a GitHub release, tagging that commit
+**Releasing.** Never edit the version by hand: the tag is the only source of truth. Run the
+release workflow (Actions → release → Run workflow, or
+`gh workflow run release.yml -f tag=vX.Y.Z`). It:
+
+1. writes the version into every crate, `Cargo.lock` and the plugin manifest, runs the tests,
+   and commits `release: vX.Y.Z` to `main`
+2. builds the six Linux, macOS and Windows binaries from that commit
+3. publishes them as a GitHub release tagged at that commit
