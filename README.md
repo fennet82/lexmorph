@@ -217,7 +217,7 @@ into `jq`. The output of `verify` commands goes to stderr.
 | Code | Meaning |
 |---|---|
 | `not-enabled` | The name is renamed elsewhere but its kind isn't enabled for this file, or a string equals a renamed name (`getElementById("bla-name")`). Leaving it usually breaks something: enable the kind or fix it by hand. |
-| `external` | The name isn't defined anywhere in the project. It comes from a library, so it's not renamed. For `class="..."` tokens: no stylesheet defines the selector. |
+| `external` | The name isn't defined anywhere in the project. It comes from a library, so it's not renamed. For `class="..."` tokens: no stylesheet defines the selector. Also a member reached through a library import (`chart.options.blaCount` after `import { chart } from "chart-lib"`) in TypeScript, JavaScript and Python. |
 | `import` | A module or package import contains the word. Only relative path imports (`./bla`) are rewritten, and only when their target is renamed. |
 | `ambiguous` | The name is defined as several kinds and only some are enabled. |
 | `possible` | The word appears inside another word (`tabla`). Use `match = "substring"` to rename it. |

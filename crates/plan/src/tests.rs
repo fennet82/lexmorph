@@ -137,3 +137,26 @@ fn parse_error_is_warning() {
     let (_dir, _, _, plan) = plan_for(&[("a.ts", "const bla = ;")], r#"["variable"]"#, "[]");
     assert_eq!(codes(&plan), vec![(0, 0, "parse-error")]);
 }
+
+#[test]
+fn member_of_a_library_import_warns_instead_of_renaming() {
+    let source = "import { chart } from \"chart-lib\";\nimport * as lib from \"lib\";\nimport { local } from \"./local\";\nexport interface State { blaCount: number }\nchart.options.blaCount = 3;\nlib.blaCount = 4;\nlocal.blaCount = 1;\nthis.blaCount = 2;\n";
+    let (_dir, project, _, plan) = plan_for(&[("a.ts", source)], r#"["field"]"#, "[]");
+    let expected = source
+        .replace("blaCount", "helloCount")
+        .replace("options.helloCount", "options.blaCount")
+        .replace("lib.helloCount", "lib.blaCount");
+    assert_eq!(out(&project, &plan, "a.ts"), expected);
+    assert_eq!(codes(&plan), vec![(5, 15, "external"), (6, 5, "external")]);
+}
+
+#[test]
+fn python_member_of_a_library_import_warns() {
+    let source = "import numpy as np\nfrom lib import thing\n\nclass A:\n    bla_size = 1\n\n    def f(self):\n        return np.bla_size + thing.bla_size + self.bla_size\n";
+    let (_dir, project, _, plan) = plan_for(&[("a.py", source)], r#"["variable", "field"]"#, "[]");
+    let expected = source
+        .replace("    bla_size = 1", "    hello_size = 1")
+        .replace("self.bla_size", "self.hello_size");
+    assert_eq!(out(&project, &plan, "a.py"), expected);
+    assert_eq!(codes(&plan), vec![(8, 19, "external"), (8, 36, "external")]);
+}

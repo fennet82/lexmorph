@@ -194,6 +194,7 @@ pattern adds a test that failed first.
 | `@import` | a module import: flagged, never renamed |
 | `@include` | a relative file reference: rewritten when the file is renamed |
 | `@skip` | suppresses every other capture of the same range (dependency names) |
+| `@external` | a name bound by a library import; a `@name` reached through it (`np.x`) is left with a warning. TS, JS and Python so far |
 | `.trim` suffix | strips leading sigils (`@ivar`, `:symbol`) |
 | `@inject.<lang>`, `@inject.content` + `@inject.lang` | parse the region as another language |
 | `@_x` | predicate helper; ignored |

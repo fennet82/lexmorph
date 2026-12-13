@@ -66,6 +66,8 @@ pub struct File {
     pub problem: Option<Problem>,
     /// Embedded regions skipped for syntax errors: (offset, language name).
     pub skipped: Vec<(usize, &'static str)>,
+    /// Names bound by a library (non-relative) import, such as `chart` or `np`.
+    pub externals: std::collections::BTreeSet<String>,
     /// Byte offsets of line starts, computed on first use.
     lines: std::sync::OnceLock<Vec<usize>>,
 }
@@ -144,6 +146,7 @@ fn scan_file(
         occurrences: Vec::new(),
         problem: None,
         skipped: Vec::new(),
+        externals: std::collections::BTreeSet::new(),
         lines: std::sync::OnceLock::default(),
     };
     let Some(language) = language::Language::from_path(relative_path) else {
@@ -172,6 +175,7 @@ fn scan_file(
         words,
         best: capture::Best::default(),
         skipped: Vec::new(),
+        externals: std::collections::BTreeSet::new(),
     };
     if let Err(problem) = collector.collect(language, None, 0) {
         scanned.problem = Some(problem);
@@ -179,6 +183,7 @@ fn scan_file(
     }
     let (best, skipped) = (collector.best, collector.skipped);
     scanned.skipped = skipped;
+    scanned.externals = collector.externals;
     let mut occurrences: Vec<Occurrence> = best
         .into_iter()
         .map(|(range, (capture, _))| Occurrence { range, capture })

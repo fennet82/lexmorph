@@ -230,6 +230,19 @@ fn plan_occurrence(
     let renames = hits
         .iter()
         .any(|hit| matches!(hit.kind, HitKind::Rename(_)));
+    if occurrence.capture == Capture::Name
+        && let Some(receiver) = receiver_root(&scan.source, occurrence.range.start)
+        && scan.externals.contains(receiver)
+    {
+        if renames {
+            let message = format!(
+                "\"{snippet}\" is a member of \"{receiver}\", which comes from a library import; not renamed"
+            );
+            let at = scan.line_column(occurrence.range.start);
+            warn(plan, &scan.relative_path, at, Code::External, message);
+        }
+        return;
+    }
     let kind = match decide(
         occurrence.capture,
         snippet,
@@ -289,6 +302,27 @@ fn plan_occurrence(
             }
         }
     }
+}
+
+/// The first name of the member chain before `start` (`chart` in `chart.options.x`).
+///
+/// `None` when `start` is not reached through `.`, `?.` or `->`, or the chain starts with a call
+/// or an index (`load().x`), whose receiver cannot be read from the text.
+fn receiver_root(source: &str, start: usize) -> Option<&str> {
+    let before = source.get(..start)?;
+    let chain = before
+        .strip_suffix("?.")
+        .or_else(|| before.strip_suffix('.'))
+        .or_else(|| before.strip_suffix("->"))?;
+    let in_chain =
+        |character: char| character.is_alphanumeric() || matches!(character, '_' | '$' | '.' | '?');
+    let begin = chain
+        .char_indices()
+        .rev()
+        .find(|&(_, character)| !in_chain(character))
+        .map_or(0, |(index, character)| index + character.len_utf8());
+    let root = chain.get(begin..)?.split(['.', '?']).next()?;
+    (!root.is_empty()).then_some(root)
 }
 
 /// Rewrites a relative import or include `snippet` whose target moves, or warns when it can't.

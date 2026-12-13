@@ -21,6 +21,8 @@ pub enum Role {
     InjectContent,
     /// `@inject.lang`: names the language of `@inject.content`.
     InjectLanguage,
+    /// `@external`: a name bound by a library import; members reached through it are left.
+    External,
     /// `@_helper`: used only by predicates.
     Helper,
 }
@@ -67,6 +69,7 @@ pub fn role(name: &str) -> Option<Role> {
             "import" => (Capture::Import, cut),
             "include" => (Capture::Include, cut),
             "skip" => (Capture::Skip, cut),
+            "external" => return Some(Role::External),
             _ => return None,
         },
     };
@@ -103,6 +106,8 @@ pub struct Collector<'a> {
     pub best: Best,
     /// Embedded regions skipped for syntax errors: (offset, language name).
     pub skipped: Vec<(usize, &'static str)>,
+    /// Names bound by library imports, recorded whether or not they hold a word.
+    pub externals: std::collections::BTreeSet<String>,
 }
 
 impl std::fmt::Debug for Collector<'_> {
@@ -219,6 +224,12 @@ impl Collector<'_> {
                     None | Some(Role::Helper | Role::InjectLanguage) => continue,
                     Some(Role::Record(capture, cut)) => {
                         self.record(range, capture, cut, matched.pattern_index);
+                        continue;
+                    }
+                    Some(Role::External) => {
+                        if let Some(name) = self.source.get(range) {
+                            self.externals.insert(name.to_owned());
+                        }
                         continue;
                     }
                     Some(Role::Inject(child_language)) => Some(child_language),

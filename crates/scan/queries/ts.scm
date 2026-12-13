@@ -18,3 +18,13 @@
 (comment) @text.comment
 (import_statement source: (string (string_fragment) @import))
 (export_statement source: (string (string_fragment) @import))
+
+; Names bound by a library (non-relative) import: members reached through them are not renamed.
+(import_statement
+  (import_clause
+    [(identifier) @external
+     (namespace_import (identifier) @external)
+     (named_imports (import_specifier alias: (identifier) @external))
+     (named_imports (import_specifier !alias name: (identifier) @external))])
+  source: (string (string_fragment) @_source)
+  (#not-match? @_source "^\\."))

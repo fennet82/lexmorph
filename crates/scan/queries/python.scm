@@ -12,3 +12,9 @@
 (identifier) @name
 (string_content) @text.string
 (comment) @text.comment
+
+; Names bound by a library (non-relative) import: members reached through them are not renamed.
+(import_statement name: (dotted_name . (identifier) @external))
+(import_statement name: (aliased_import alias: (identifier) @external))
+(import_from_statement module_name: (dotted_name) name: (dotted_name . (identifier) @external))
+(import_from_statement module_name: (dotted_name) name: (aliased_import alias: (identifier) @external))
