@@ -57,6 +57,24 @@ fn collision_blocks_write() {
 }
 
 #[test]
+fn allowed_swap_renames_both_ways_with_a_warning() {
+    let d = tempfile::tempdir().unwrap();
+    let cfg = "allow_chains = true\n[[words]]\nfrom = \"bla\"\nto = \"hello\"\n[[words]]\nfrom = \"hello\"\nto = \"bla\"\n[files.\"**/*.ts\"]\nkinds = [\"variable\", \"file\"]\n";
+    fs::write(d.path().join("lexmorph.toml"), cfg).unwrap();
+    fs::write(d.path().join("bla.ts"), "export const bla = 1;\n").unwrap();
+    fs::write(d.path().join("hello.ts"), "export const hello = 2;\n").unwrap();
+    let (code, out) = lexmorph(d.path(), &["run", "--write"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("bla → hello → bla") && out.contains("chain"),
+        "{out}"
+    );
+    let read = |f: &str| fs::read_to_string(d.path().join(f)).unwrap();
+    assert_eq!(read("hello.ts"), "export const hello = 1;\n");
+    assert_eq!(read("bla.ts"), "export const bla = 2;\n");
+}
+
+#[test]
 fn json_format() {
     let (_, out) = lexmorph(
         copy_fixture("ts", "input").path(),

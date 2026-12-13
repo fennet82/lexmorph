@@ -56,6 +56,8 @@ pub enum Code {
     Rename,
     /// The name is renamed elsewhere, but its kind is not enabled here.
     NotEnabled,
+    /// `allow_chains`: a word is both renamed and a rename target.
+    Chain,
 }
 
 impl Code {
@@ -78,6 +80,7 @@ impl Code {
             Self::Internal => "internal",
             Self::Rename => "rename",
             Self::NotEnabled => "not-enabled",
+            Self::Chain => "chain",
         }
     }
 }

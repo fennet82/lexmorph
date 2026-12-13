@@ -2,7 +2,7 @@
 
 use crate::cli::{Common, Format};
 use crate::config::Config;
-use crate::core::finding::Severity;
+use crate::core::finding::{Code, Finding, Severity};
 use crate::core::{apply, collisions, plan, scan};
 use crate::error::{Error, Status};
 use crate::io::{Output, report};
@@ -34,6 +34,18 @@ pub fn run(common: &Common, mode: Mode, write: bool, io: &mut Output<'_>) -> Res
     let plan = plan::build(&project, &cfg);
 
     let mut findings = plan.findings.clone();
+    let cfg_rel = cfg_path.strip_prefix(&common.path).unwrap_or(&cfg_path);
+    findings.extend(cfg.chains.iter().map(|chain| Finding {
+        path: cfg_rel.to_path_buf(),
+        line: 0,
+        col: 0,
+        severity: Severity::Warning,
+        code: Code::Chain,
+        message: format!(
+            "chained rename {chain}: each word is renamed once, in one pass; `lint` will report \
+             the new names as leftovers"
+        ),
+    }));
     match mode {
         // no collision scan: after forward, the target word is everywhere by design
         Mode::Lint => findings.extend(collisions::lint_findings(&project, &plan)),

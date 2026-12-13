@@ -31,13 +31,6 @@ pub fn collisions(p: &Project, cfg: &Config, plan: &Plan) -> Vec<Finding> {
             });
         }
     };
-    for (path, edits) in &rev.edits {
-        let Some(s) = p.scan(path) else { continue };
-        for e in edits {
-            push(&mut out, s, e.range.start);
-        }
-    }
-    let is_ident = |c: Cap| matches!(c, Cap::Def(_) | Cap::Name | Cap::Class);
     // plan.edits are sorted by start (see build)
     let edits_in = |s: &crate::core::scan::File, r: &Range<usize>| -> &[Edit] {
         let all = plan.edits.get(&s.rel).map_or(&[][..], Vec::as_slice);
@@ -46,6 +39,14 @@ pub fn collisions(p: &Project, cfg: &Config, plan: &Plan) -> Vec<Finding> {
         let n = rest.iter().take_while(|e| e.range.end <= r.end).count();
         rest.get(..n).unwrap_or_default()
     };
+    for (path, edits) in &rev.edits {
+        let Some(s) = p.scan(path) else { continue };
+        // a target word that is itself renamed away (a chain or swap) frees its name
+        for e in edits.iter().filter(|e| edits_in(s, &e.range).is_empty()) {
+            push(&mut out, s, e.range.start);
+        }
+    }
+    let is_ident = |c: Cap| matches!(c, Cap::Def(_) | Cap::Name | Cap::Class);
     // every identifier text forward would produce
     let produced: std::collections::HashSet<String> = p
         .scans
@@ -95,7 +96,10 @@ pub fn collisions(p: &Project, cfg: &Config, plan: &Plan) -> Vec<Finding> {
         .iter()
         .filter(|(o, n)| o.file_name() != n.file_name())
         .map(|(o, _)| o);
-    for old in own.chain(rev.folders.keys()) {
+    let moved_away = |old: &&std::path::PathBuf| {
+        plan.files.contains_key(*old) || plan.folders.contains_key(*old)
+    };
+    for old in own.chain(rev.folders.keys()).filter(|old| !moved_away(old)) {
         let message = format!(
             "\"{}\" already exists; add it to keep or rename it",
             old.display()

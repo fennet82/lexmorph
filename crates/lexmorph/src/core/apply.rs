@@ -5,23 +5,56 @@ use crate::core::plan::{Plan, apply_edits};
 use crate::core::scan::Project;
 use std::collections::BTreeSet;
 use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Suffix of the staged copies; a run that dies mid-way leaves only these behind.
+const STAGED: &str = ".lexmorph-staged";
+
+/// `path` with [`STAGED`] appended to its file name.
+fn staged(path: &Path) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(STAGED);
+    PathBuf::from(s)
+}
 
 /// Writes the edits, then renames files and folders.
 ///
+/// Every edited file is first written to a staged copy beside it, so a failure while writing
+/// changes nothing. Files are then moved through staged names, so a swap (`bla.ts` ↔
+/// `hello.ts`) never overwrites one with the other.
+///
 /// # Errors
 ///
-/// Fails on the first file that cannot be written or moved; earlier changes stay.
+/// Fails when a staged copy cannot be written (after removing the copies already written), or
+/// when a staged file cannot be moved into place; moves done before that stay.
 pub fn write(p: &Project, plan: &Plan) -> std::io::Result<()> {
+    let mut written: Vec<PathBuf> = Vec::with_capacity(plan.edits.len());
     for (path, edits) in &plan.edits {
         let Some(s) = p.scan(path) else { continue };
-        fs::write(p.root.join(path), apply_edits(&s.src, edits))?;
+        let target = p.root.join(path);
+        if let Err(e) = fs::write(staged(&target), apply_edits(&s.src, edits)) {
+            for done in &written {
+                // the originals are untouched; a staged copy left behind is only clutter
+                let _cleanup: std::io::Result<()> = fs::remove_file(staged(done));
+            }
+            return Err(e);
+        }
+        written.push(target);
+    }
+    // ponytail: a rename that fails here leaves earlier ones done; a journal could roll back
+    for target in &written {
+        fs::rename(staged(target), target)?;
+    }
+    for old in plan.files.keys() {
+        let from = p.root.join(old);
+        fs::rename(&from, staged(&from))?;
     }
     for (old, new) in &plan.files {
         let to = p.root.join(new);
         if let Some(parent) = to.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::rename(p.root.join(old), to)?;
+        fs::rename(staged(&p.root.join(old)), to)?;
     }
     // deepest first; a dir that still holds files (out of scope or ignored) stays
     for old in plan.folders.keys().rev() {

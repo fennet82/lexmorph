@@ -115,6 +115,9 @@ keep = ["BlaLegacyClient"]
 # More paths to skip entirely, as globs relative to the project root.
 exclude = ["**/migrations/**", "**/generated/**"]
 
+# Allow a word to be both renamed and a rename target (chains and swaps). Off by default.
+allow_chains = false
+
 # The dictionary. Several pairs are fine.
 [[words]]
 from = "bla"
@@ -139,13 +142,14 @@ kinds = ["selector", "variable", "function", "file"]
 
 | Key | Meaning |
 |---|---|
-| `words` | Required. `from`/`to` are ASCII letters and digits; spaces separate the words of a multi-word term. A word may not appear on both sides (so the rename can be reversed). |
+| `words` | Required. `from`/`to` are ASCII letters and digits; spaces separate the words of a multi-word term. Each `from` appears once, and no two `from` words share a `to` (either would make `--reverse` impossible). A word on both sides is a chain or swap, refused unless `allow_chains` is set. |
 | `keep` | Exact tokens never renamed. This is how you accept a collision you meant. |
+| `allow_chains` | `true` allows chains (`bla` → `hello`, `hello` → `cat`) and swaps (`bla` ↔ `hello`). Each word is renamed once, in one pass, so `bla` becomes `hello`, never `cat`. Each chain is reported as a `chain` warning, because afterwards `lint` flags the new `hello` names as leftovers. Default `false`: the config is rejected. |
 | `exclude` | Extra globs to skip. These are always skipped: lockfiles, `*.min.js`, `*.min.css`, `*.map`, `node_modules/`, `vendor/`. `.gitignore` is respected too, even outside git. |
 | `files."<glob>"` | A rule. Files that match no rule are never read or renamed. |
 | `kinds` | What this rule may rename. See [Kinds](#kinds). |
 | `match` | `segment` (default) renames whole identifier segments: `getBlaById` yes; `tabla` is reported as `possible`. `substring` renames inside words too. |
-| `verify` | A shell command run from the project root after `--write`. Its output goes to stderr. |
+| `verify` | A shell command run from the project root after `--write`. Its output goes to stderr. It runs with your permissions: read the `verify` lines before running `--write` on a config you didn't write. |
 
 **Case is preserved.** `bla`/`Bla`/`BLA` become `hello`/`Hello`/`HELLO`. Separators follow the
 identifier: `user_id` → `account_key`, `userId` → `accountKey`, `USER_ID` → `ACCOUNT_KEY`. Mixed
@@ -176,7 +180,7 @@ matched by name across the project, so `bla` the function and every call to it c
 | Command | What it does | Exit code |
 |---|---|---|
 | `lexmorph run [PATH]` | Plans the rename and prints the diff, warnings and errors. Changes nothing. | 1 if there are errors |
-| `lexmorph run --write` | Applies the plan, then runs each rule's `verify`. Refuses if there are errors. | 1 on errors or failed verify |
+| `lexmorph run --write` | Applies the plan, then runs each rule's `verify`. Refuses if there are errors. Every edited file is written to a staged copy first, so a failed write changes nothing; files are then moved into place. | 1 on errors or failed verify |
 | `lexmorph lint [PATH]` | Reports every place that still uses the `from` word (each is an error). | 1 if any |
 | `lexmorph lint --fix` | Renames them. | 1 on errors |
 | `lexmorph languages` | Lists supported languages, their files, the kinds they produce, and what they embed. | 0 |
@@ -222,6 +226,7 @@ into `jq`. The output of `verify` commands goes to stderr.
 | `folder-scope` | A folder's name matches but it holds files no rule covers, so it can't move. |
 | `parse-error` | A file (or an embedded `<script>`/fence) has syntax errors and was skipped. |
 | `not-utf8` / `unreadable` | The file couldn't be read as UTF-8 text and was skipped. |
+| `chain` | `allow_chains` is on and a word is both renamed and a rename target. `lint` will report the new names as leftovers. |
 
 ## Languages
 

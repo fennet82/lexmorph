@@ -21,8 +21,10 @@ Wait for it to be installed before going on.
 
 You need `from` and `to`: ASCII letters and digits, lowercase. A multi-word term is written with
 single spaces (`from = "user id"`, `to = "account key"`) and matches `userId`, `user_id`, `USER_ID`,
-`get_user_id`. A word may not appear on both sides (`user id` → `account id` is rejected, so the
-rename stays reversible). Ask if the user didn't give them. Several `[[words]]` pairs are fine.
+`get_user_id`. Ask if the user didn't give them. Several `[[words]]` pairs are fine, but each
+`from` appears once and no two share a `to`. A word on both sides (`bla` → `hello` plus
+`hello` → `cat`, or a swap) is rejected unless the user asks for it; then add
+`allow_chains = true` and tell them `lint` will flag the new names afterwards.
 
 ## 3. Inventory the repository
 

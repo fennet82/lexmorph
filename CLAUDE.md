@@ -22,6 +22,7 @@ Where they disagree, this file decides; where this file is silent, Microsoft win
 Cargo.toml                 virtual workspace: shared package metadata, dependency versions,
                            the lint policy (§9) and build profiles
 clippy.toml                lets tests unwrap/expect/index/panic
+rustfmt.toml               pins the 2024 style for editors and direct rustfmt runs
 rust-toolchain.toml        pinned toolchain
 .github/workflows/ci.yml   fmt, clippy, test, cargo audit on every push and PR
 .github/workflows/release.yml   manual, given a tag: sets the version, commits it to main,
@@ -41,7 +42,8 @@ crates/
         decide.rs          one occurrence → Decision (Rename / Leave / Warn)
         plan/              scans → Plan (edits, renames, findings); tests.rs beside it
         finding.rs         Finding, Severity, Code
-        collisions.rs paths.rs apply.rs words.rs
+        paths/             file and folder renames, relative imports; tests.rs beside it
+        collisions.rs apply.rs words.rs
         testkit.rs         #[cfg(test)] helpers: plan_with, plan_for, out, codes
       io/                  Output, color detection, report rendering
     queries/*.scm          one tree-sitter query per language (§8)
