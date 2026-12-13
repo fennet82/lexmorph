@@ -288,3 +288,8 @@ fn fences_fixture() {
 fn markup_fixture() {
     fixture_round_trip("markup", &["external"]);
 }
+
+#[test]
+fn sfc_fixture() {
+    fixture_round_trip("sfc", &[]);
+}

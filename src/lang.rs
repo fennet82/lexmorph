@@ -62,6 +62,9 @@ pub static LANGS: &[LangSpec] = &[
     lang!("lua", ["lua"], [], [], None, tree_sitter_lua::LANGUAGE, "lua.scm"),
     lang!("elixir", ["ex", "exs"], [], [], None, tree_sitter_elixir::LANGUAGE, "elixir.scm"),
     lang!("html", ["html", "htm"], [], [], None, tree_sitter_html::LANGUAGE, "html.scm"),
+    lang!("vue", ["vue"], [], [], None, VUE, "vue.scm"),
+    lang!("svelte", ["svelte"], [], [], None, tree_sitter_svelte_ng::LANGUAGE, "svelte.scm"),
+    lang!("astro", ["astro"], [], [], None, ASTRO, "astro.scm"),
     lang!("css", ["css"], [], [], None, tree_sitter_css::LANGUAGE, "css.scm"),
     lang!("scss", ["scss"], [], [], None, SCSS, "scss.scm"),
     lang!("less", ["less"], [], [], None, LESS, "less.scm"),
@@ -76,11 +79,17 @@ unsafe extern "C" {
     fn tree_sitter_scss() -> *const ();
     fn tree_sitter_less() -> *const ();
     fn tree_sitter_dockerfile() -> *const ();
+    fn tree_sitter_vue() -> *const ();
+    fn tree_sitter_astro() -> *const ();
 }
 const SCSS: tree_sitter_language::LanguageFn =
     unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_scss) };
 const LESS: tree_sitter_language::LanguageFn =
     unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_less) };
+const VUE: tree_sitter_language::LanguageFn =
+    unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_vue) };
+const ASTRO: tree_sitter_language::LanguageFn =
+    unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_astro) };
 const DOCKERFILE: tree_sitter_language::LanguageFn =
     unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_dockerfile) };
 

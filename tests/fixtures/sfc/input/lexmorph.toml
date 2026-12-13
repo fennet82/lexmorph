@@ -1,0 +1,6 @@
+[[words]]
+from = "bla"
+to = "hello"
+
+[files."**/*.{vue,svelte,astro}"]
+kinds = ["selector", "variable", "comment", "text", "file"]
