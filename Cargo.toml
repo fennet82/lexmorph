@@ -1,51 +1,33 @@
 [workspace]
-members = ["grammars"]
+resolver = "3"
+members = ["crates/*"]
 
-# One lint policy for every crate; tests may unwrap/expect/index (clippy.toml).
-[workspace.lints.rust]
-unsafe_code = "deny"
-
-[workspace.lints.clippy]
-correctness = { level = "deny", priority = -1 }
-suspicious = { level = "warn", priority = -1 }
-style = { level = "warn", priority = -1 }
-complexity = { level = "warn", priority = -1 }
-perf = { level = "warn", priority = -1 }
-unwrap_used = "warn"
-expect_used = "warn"
-indexing_slicing = "warn"
-panic = "warn"
-todo = "warn"
-dbg_macro = "warn"
-print_stdout = "warn"
-print_stderr = "warn"
-
-[workspace.lints.cargo]
-unused_dependencies = "deny"
-
-# Release binaries ship to users: smaller and faster beats compile time.
-[profile.release]
-lto = true
-codegen-units = 1
-strip = true
-
-[package]
-name = "lexmorph"
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
+license = "MIT"
+repository = "https://github.com/fennet82/lexmorph"
+publish = false
 
-[dependencies]
+[workspace.dependencies]
 anyhow = "1.0.105"
+assert_cmd = "2.2.2"
+cc = "1"
+criterion = { version = "0.8.2", default-features = false }
 clap = { version = "4.6.10", features = ["derive", "env"] }
 globset = "0.4.22"
 ignore = "0.4.35"
+lexmorph-grammars = { path = "crates/lexmorph-grammars", version = "0.1.0" }
 owo-colors = "4.4.2"
+predicates = "3.1.4"
 rayon = "1.12.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 similar = "3.3.0"
 streaming-iterator = "0.1.9"
+tempfile = "3.27.0"
+thiserror = "2.0.21"
 toml = { version = "1.2.3", features = ["preserve_order"] }
 tree-sitter = "0.27"
 tree-sitter-bash = "0.25.1"
@@ -64,7 +46,7 @@ tree-sitter-java = "0.23.5"
 tree-sitter-javascript = "0.25.0"
 tree-sitter-json = "0.24.8"
 tree-sitter-kotlin-ng = "1.1.0"
-lexmorph-grammars = { path = "grammars" }
+tree-sitter-language = "0.1"
 tree-sitter-lua = "0.5.0"
 tree-sitter-md = "0.5.4"
 tree-sitter-php = "0.25.2"
@@ -80,13 +62,128 @@ tree-sitter-toml-ng = "0.7.0"
 tree-sitter-typescript = "0.23.2"
 tree-sitter-xml = "0.7.0"
 tree-sitter-yaml = "0.7.2"
-thiserror = "2.0.21"
 
-[lints]
-workspace = true
+# The lint policy, as strict as it goes: Microsoft M-STATIC-VERIFICATION plus every clippy group
+# and the restriction lints that fit this project, all denied. Tests may unwrap/expect/index/panic
+# (clippy.toml). Override one item with #[expect(lint, reason = "...")], never #[allow].
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "deny"
+rust_2018_idioms = { level = "deny", priority = -1 }
+ambiguous_negative_literals = "deny"
+elided_lifetimes_in_paths = "deny"
+explicit_outlives_requirements = "deny"
+keyword_idents = { level = "deny", priority = -1 }
+let_underscore_drop = "deny"
+macro_use_extern_crate = "deny"
+meta_variable_misuse = "deny"
+missing_debug_implementations = "deny"
+non_ascii_idents = "deny"
+redundant_imports = "deny"
+redundant_lifetimes = "deny"
+single_use_lifetimes = "deny"
+trivial_casts = "deny"
+trivial_numeric_casts = "deny"
+unit_bindings = "deny"
+unnameable_types = "deny"
+unreachable_pub = "deny"
+unused_extern_crates = "deny"
+unused_import_braces = "deny"
+unused_lifetimes = "deny"
+unused_macro_rules = "deny"
+unused_qualifications = "deny"
+variant_size_differences = "deny"
 
-[dev-dependencies]
-assert_cmd = "2.2.2"
-predicates = "3.1.4"
-tempfile = "3.27.0"
+[workspace.lints.clippy]
+cargo = { level = "deny", priority = -1 }
+complexity = { level = "deny", priority = -1 }
+correctness = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+perf = { level = "deny", priority = -1 }
+style = { level = "deny", priority = -1 }
+suspicious = { level = "deny", priority = -1 }
+# M-STATIC-VERIFICATION
+allow_attributes_without_reason = "deny"
+as_pointer_underscore = "deny"
+assertions_on_result_states = "deny"
+clone_on_ref_ptr = "deny"
+deref_by_slicing = "deny"
+disallowed_script_idents = "deny"
+empty_drop = "deny"
+empty_enum_variants_with_brackets = "deny"
+empty_structs_with_brackets = "deny"
+fn_to_numeric_cast_any = "deny"
+if_then_some_else_none = "deny"
+map_err_ignore = "deny"
+redundant_type_annotations = "deny"
+renamed_function_params = "deny"
+semicolon_outside_block = "deny"
+undocumented_unsafe_blocks = "deny"
+unnecessary_safety_comment = "deny"
+unnecessary_safety_doc = "deny"
+unneeded_field_pattern = "deny"
+unused_result_ok = "deny"
+too_long_first_doc_paragraph = "deny"
+literal_string_with_formatting_args = "allow"
+# contradicts rustc's unreachable_pub, which is kept
+redundant_pub_crate = "allow"
+# no panics in production code
+dbg_macro = "deny"
+expect_used = "deny"
+exit = "deny"
+get_unwrap = "deny"
+indexing_slicing = "deny"
+panic = "deny"
+panic_in_result_fn = "deny"
+string_slice = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+unwrap_in_result = "deny"
+unwrap_used = "deny"
+# output only through io::Output
+print_stderr = "deny"
+print_stdout = "deny"
+# overrides must be #[expect] with a reason
+allow_attributes = "deny"
+# match our own enums exhaustively
+wildcard_enum_match_arm = "deny"
+# docs on private items too
+missing_docs_in_private_items = "deny"
+# one module style: foo/mod.rs
+self_named_module_files = "deny"
+# smaller, clearer code
+create_dir = "deny"
+filetype_is_file = "deny"
+format_push_string = "deny"
+infinite_loop = "deny"
+let_underscore_must_use = "deny"
+let_underscore_untyped = "deny"
+lossy_float_literal = "deny"
+mem_forget = "deny"
+missing_assert_message = "allow"
+multiple_inherent_impl = "deny"
+needless_raw_strings = "deny"
+pathbuf_init_then_push = "deny"
+rc_buffer = "deny"
+rest_pat_in_fully_bound_structs = "deny"
+str_to_string = "deny"
+string_lit_chars_any = "deny"
+try_err = "deny"
+unnecessary_self_imports = "deny"
+unseparated_literal_suffix = "deny"
+verbose_file_reads = "deny"
 
+[workspace.lints.cargo]
+unused_dependencies = "deny"
+
+# Release binaries ship to users: smaller and faster beats compile time.
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+# M-HOTPATH: profilers need symbols in benchmark builds.
+[profile.bench]
+debug = 1

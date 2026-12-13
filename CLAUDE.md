@@ -2,148 +2,173 @@
 
 lexmorph is a Rust CLI (Rust 1.100, `edition = "2024"`, pinned in `rust-toolchain.toml`) that
 renames a word across a codebase with tree-sitter. These are the standing rules for all code in
-this repository: new features, fixes and reviews alike. For anything not covered here, follow
-the `rust-skills` skill (`.agents/skills/rust-skills/SKILL.md`): pick the categories for the task
-from its table, read the matching rules, and cite rule ids (e.g. `own-slice-over-vec`) in reviews.
+this repository: new features, fixes and reviews alike.
+
+Two references are **mandatory**:
+
+1. **Microsoft Pragmatic Rust Guidelines** (<https://microsoft.github.io/rust-guidelines/>).
+   Follow every `M-*` guideline that applies; §10 lists how each one applies here. Cite ids
+   (`M-CANONICAL-DOCS`) in reviews.
+2. **The `rust-skills` skill** (`.agents/skills/rust-skills/SKILL.md`): pick the categories for the
+   task from its table, read the matching rules, cite rule ids (`own-slice-over-vec`) in reviews.
+
+Where they disagree, this file decides; where this file is silent, Microsoft wins over rust-skills.
 
 ---
 
 ## 1. Layout
 
 ```text
-Cargo.toml            workspace: lexmorph + grammars; lint policy and release profile live here
-clippy.toml           lets tests unwrap/expect/index/panic
-rust-toolchain.toml   pinned toolchain
-grammars/             lexmorph-grammars: vendored C grammars + build.rs; the ONLY crate with unsafe
-queries/*.scm         one tree-sitter query per language (capture conventions in §8)
-src/
-  main.rs             thin: parse Cli, build Output from locked stdout/stderr, call run, map ExitCode
-  lib.rs              pub fn run(cli, &mut Output) -> Result<Status, Error>
-  cli.rs              clap derive types only
-  config.rs           lexmorph.toml model, parsed and validated once (anyhow, with context)
-  error.rs            Error (thiserror) + Status; exit codes: 0 clean, 1 problems/IO, 2 config
-  commands/           one module per subcommand; thin, delegates to core/
-  core/               pure logic: no clap, no printing, no process::exit
-    lang.rs           LANGS table; Lang wraps &'static LangSpec
-    walk.rs scan.rs capture.rs   files → parsed occurrences (Cap, Occ, Problem)
-    decide.rs         one occurrence → Decision (Rename / Leave / Warn)
-    plan.rs           scans → Plan (edits, renames, findings)
-    finding.rs        Finding, Severity, Code
-    collisions.rs paths.rs apply.rs words.rs
-    testkit.rs        #[cfg(test)] helpers: plan_with, plan_for, out, codes
-  io/                 Output, color detection, report rendering (the only place output is formatted)
-tests/
-  common/mod.rs       fixture helpers shared by integration tests
-  cli_integration.rs  assert_cmd: exit codes, stream separation, env vars, fixture round trips
-  edge_cases.rs       the edge fixture
-  fixtures/<name>/{input,expected}/   each with its own lexmorph.toml
+Cargo.toml                 virtual workspace: shared package metadata, dependency versions,
+                           the lint policy (§9) and build profiles
+clippy.toml                lets tests unwrap/expect/index/panic
+rust-toolchain.toml        pinned toolchain
+.github/workflows/ci.yml   fmt, clippy, test, cargo audit on every push and PR
+.github/workflows/release.yml   manual: tag → binaries for 6 targets → GitHub release
+crates/
+  lexmorph/                the CLI and its library
+    src/
+      main.rs              thin: parse Cli, build Output, call run, map ExitCode
+      lib.rs               pub fn run(cli, &mut Output) -> Result<Status, Error>
+      cli.rs               clap derive types only (their `///` docs are the --help text)
+      config.rs            lexmorph.toml model, parsed and validated once
+      error.rs             Error (thiserror) + Status; exit codes 0 / 1 / 2
+      commands/            one module per subcommand; thin, delegates to core/
+      core/                pure logic: no clap, no printing, no process::exit
+        lang.rs            LANGS table; Lang wraps &'static Spec
+        walk.rs scan.rs capture.rs   files → occurrences (Cap, Occ, Problem)
+        decide.rs          one occurrence → Decision (Rename / Leave / Warn)
+        plan/              scans → Plan (edits, renames, findings); tests.rs beside it
+        finding.rs         Finding, Severity, Code
+        collisions.rs paths.rs apply.rs words.rs
+        testkit.rs         #[cfg(test)] helpers: plan_with, plan_for, out, codes
+      io/                  Output, color detection, report rendering
+    queries/*.scm          one tree-sitter query per language (§8)
+    tests/                 public-API tests: CLI (assert_cmd), in-process, fixtures
+    benches/pipeline.rs    criterion benchmark of scan + plan (M-HOTPATH)
+  lexmorph-grammars/       vendored C grammars + build.rs; the ONLY crate with unsafe
+plugin/                    Claude Code plugin with the config-writing skill
 ```
 
-- **Files stay under 350 lines.** Split by responsibility before a file gets there.
-- **`main.rs` stays minimal** and is the only place an exit code is produced. Never call
-  `std::process::exit()` elsewhere: errors propagate so `Drop` runs.
+- **Crates are siblings under `crates/`** (M-CRATES-FLAT-FOLDER), every crate is a workspace
+  member and inherits `version`, `edition`, `license`, ... and its dependency versions from the
+  root (M-CARGO-WORKSPACE, M-CRATES-IN-WORKSPACE). Add a dependency to
+  `[workspace.dependencies]`, then `name.workspace = true` in the crate.
+- **Files stay under 350 lines.** Split by responsibility; a module with tests that push it over
+  becomes `module/mod.rs` + `module/tests.rs`.
+- **`main.rs` is the only place that produces an exit code.** Never call `std::process::exit()`.
 - New subcommand: a `Cmd` variant in `cli.rs`, a module in `commands/`, logic in `core/`.
 - New language: a `LANGS` row in `core/lang.rs` (bump the array length), a query in `queries/`,
   and a fixture under `tests/fixtures/` with a round-trip test.
 
 ---
 
-## 2. Ownership and borrowing
+## 2. Comments and documentation
+
+**Rustdoc on every item**, public and private, including fields and enum variants (enforced by
+`missing_docs` and `clippy::missing_docs_in_private_items`):
+
+- The first sentence is a one-line summary of **15 words or fewer** (M-FIRST-DOC-SENTENCE,
+  enforced by `too_long_first_doc_paragraph`). Say what the item *is* or *does*, not how.
+- Add the canonical sections when they apply (M-CANONICAL-DOCS): `# Errors` on every function
+  returning `Result` (list each failure, link the variants), `# Panics`, `# Safety`, `# Examples`.
+  Explain parameters in prose; never write parameter tables.
+- Every module starts with a `//!` line saying what it holds (M-MODULE-DOCS).
+- Docs describe the code as it is, never its history or the design debate
+  (M-NO-META-DESIGN-DOCUMENTATION).
+- On clap types, `///` doubles as `--help` text: write it for the user.
+
+**Inline comments (`//`) are the exception**, kept only when the code cannot say it:
+
+- Only *why*: an invariant, a non-obvious consequence, an external constraint. Never restate
+  what the next line does.
+- **At most 2–3 lines.** Longer means the code needs a better name, a helper, or a doc comment.
+- Magic values get a named constant with a doc comment saying why that value (M-DOCUMENTED-MAGIC).
+- `// SAFETY:` on every `unsafe` block; `reason = "..."` on every lint override.
+- A deliberate shortcut with a known ceiling is marked `// ponytail: <ceiling>, <upgrade path>`.
+- Delete comments that stop being true or necessary when you change the code around them.
+
+---
+
+## 3. Ownership, borrowing, types
 
 - Borrow in parameters, own in structs: `&str`, `&[T]`, `&Path`, never `&String`, `&Vec<T>`,
-  `&PathBuf`. Use `impl AsRef<Path>` / `impl Into<String>` only where callers benefit.
-- No lifetime parameters on structs unless profiling shows cloning matters and the borrow scope is
-  tight (`Collector<'a>`, which borrows the source being parsed, is that case).
-- `Cow<'_, str>` when a value is only sometimes rewritten.
-- `Box` for recursion, large values or trait objects. No `Rc`/`RefCell`: pass `&mut` state.
-  `Arc`/`Mutex` only across threads (scanning uses rayon); keep critical sections tiny and never
-  hold a `std::sync::MutexGuard` across `.await`.
-- **No `unsafe` outside `grammars/`.** `src/lib.rs` has `#![forbid(unsafe_code)]`; the workspace
-  denies `unsafe_code`. The grammars crate opts out with one `#![expect(unsafe_code, reason)]`,
-  uses `unsafe extern "C"`, and puts a `// SAFETY:` comment on every `unsafe` block. No raw
-  pointers anywhere else.
+  `&PathBuf`. Use OS-facing types for OS things: `Path`/`PathBuf` for paths (M-STRONG-TYPES).
+- No lifetime parameters on structs unless the borrow is tight and cloning matters
+  (`Collector<'a>`, `Output<'a>`). Never elide them in paths (`Output<'_>`).
+- `Cow<'_, str>` when a value is only sometimes rewritten. `Box` for recursion, large values, trait
+  objects. No `Rc`/`RefCell`; `Arc`/`Mutex` only across threads, never held across `.await`.
+- Fixed sets of values are enums, not strings or booleans; parse strings once at the boundary.
+  Match our own enums exhaustively (`wildcard_enum_match_arm`).
+- Every type implements `Debug` (M-PUBLIC-DEBUG); types users read implement `Display`
+  (M-PUBLIC-DISPLAY): `Error`, `Code`, `Kind`, `Severity`.
+- Names: at most two short words, never repeating the module (`lang::Spec`, `scan::File`, not
+  `LangSpec`, `FileScan`) (M-SHORT-NAMES); no `Manager`/`Service`/`Factory` (M-WEASEL-WORDS).
+- Associated functions only construct (`Config::parse`, `Lang::from_path`); other logic is a free
+  function or a method (M-REGULAR-FN).
+- Use modern std: `let ... else`, `matches!`, `is_some_and`, `map_or_else`, `str::trim_prefix`,
+  `std::mem::DropGuard` for cleanup on early return, `!` for functions that never return.
 
 ---
 
-## 3. Modern Rust idioms
+## 4. Safety
 
-Use what the standard library already gives:
-
-- `!` for functions that never return, and as the error type of infallible conversions.
-- `std::mem::DropGuard` for cleanup that must run on early `?` returns (temp files, terminal
-  state); `.dismiss()` it on success.
-- `Box::map` / `Box::take` / `Arc::map` to transform heap values in place.
-- `str::trim_prefix` / `trim_suffix` (and the slice/`Path` versions) instead of
-  `strip_prefix(..).unwrap_or(s)`.
-- `flag.toggle()` over `flag = !flag`.
-- Iterators over index loops: `.iter()`, `.filter_map()`, `.windows()`, `.try_fold()`, collected
-  once at the end.
-- `let ... else` for early returns; `matches!` for boolean pattern tests; match our own enums
-  exhaustively (no `_` arm that would hide a new variant).
+- **No `unsafe` outside `crates/lexmorph-grammars`** (M-UNSAFE): its FFI declarations are the
+  only reason. `lib.rs` has `#![forbid(unsafe_code)]`; the workspace denies `unsafe_code`; the
+  grammars crate opts out once with `#![expect(unsafe_code, reason)]`, uses `unsafe extern "C"`,
+  and documents every block with `// SAFETY:`.
+- No unsound abstractions (M-UNSOUND); `unsafe fn` only where misuse is undefined behavior
+  (M-UNSAFE-IMPLIES-UB).
 
 ---
 
-## 4. Errors
+## 5. Errors and panics
 
-- `thiserror` for typed errors (`Error` in `error.rs`); plain enums for domain outcomes that are
-  not failures (`Problem` for files that could not be scanned, `Code` for findings).
-- `anyhow` at the config and command boundary, always with context:
-  `.with_context(|| format!("files.{glob:?}"))`. Never flatten a source error into a string
-  (`anyhow!("{e}")`); keep the chain.
-- Messages are lowercase with no trailing period.
-- **No panics in production code:** no `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`,
-  or `slice[i]`. Use `.get()`, `let-else`, `?` and checked arithmetic. Tests may use all of them
-  (`clippy.toml`).
-- Never drop an error silently. Propagate it, or match the expected kinds and comment why
-  (`ErrorKind::DirectoryNotEmpty` when removing folders).
+- `thiserror` for the command-level `Error`; plain enums for outcomes that are not failures
+  (`Problem`, `Code`). `anyhow` at the config boundary with context
+  (`.with_context(|| format!("files.{glob:?}"))`) (M-APP-ERROR). Never flatten a source error
+  into a string; keep the chain. Messages are lowercase, no trailing period.
+- **No panics in production code** (M-PANIC-IS-STOP): no `unwrap`, `expect`, `panic!`,
+  `unreachable!`, `todo!`, slice or string indexing. Use `.get()`, `let-else`, `?`. A detected
+  lexmorph bug becomes `Code::Internal` with a "please report" message, never a crash. Tests may
+  unwrap, expect and index.
+- Never discard an error silently (`map_err_ignore`, `let_underscore_must_use`): propagate it, or
+  match the expected kinds and comment why.
 - Exit codes: `0` clean, `1` findings or runtime errors, `2` invalid config or usage.
-- Every public fallible function documents its failures in an `# Errors` section.
 
 ---
 
-## 5. Output
+## 6. Output
 
-- Data (reports, diffs, JSON) goes to stdout. Diagnostics go to stderr, and so does the output of
-  `verify` commands, so `lexmorph lint --format json | jq` always works.
-- Write through the injected `io::Output` (`&mut dyn Write`), never `println!`. Renderers take a
-  writer and return `io::Result`; they do not build strings to print later.
-- Every data-producing command supports `--format json` via serde.
-- Color only when stdout is a terminal and neither `NO_COLOR` nor `TERM=dumb` is set
-  (`io::color_enabled`).
-- Environment overrides: `LEXMORPH_CONFIG`, `LEXMORPH_FORMAT`.
+- Data (reports, diffs, JSON) goes to stdout; diagnostics and `verify` command output go to
+  stderr, so `lexmorph lint --format json | jq` always works.
+- Write through the injected `io::Output`; renderers take `&mut dyn Write` and return
+  `io::Result` (M-IMPL-IO). Never `println!`/`eprintln!` (denied).
+- Every data-producing command supports `--format json`. Color only on a terminal without
+  `NO_COLOR` or `TERM=dumb`. Environment overrides: `LEXMORPH_CONFIG`, `LEXMORPH_FORMAT`.
 
 ---
 
-## 6. Types
+## 7. Tests and benchmarks
 
-- Fixed sets of values are enums (`Kind`, `Cap`, `Code`, `Problem`, `Severity`, `Decision`), not
-  strings or booleans. Parse strings once, at the boundary.
-- Validate on construction (`Config::parse` rejects bad words, kinds and globs) so later code
-  can trust its inputs.
-- Derive `Debug`, `Clone`, `PartialEq`, `Eq` and `Default` where they make sense; implement
-  `Display` for anything shown to users.
+Write the failing test first. Three layers stay green:
 
----
+1. **Unit tests** in `#[cfg(test)] mod tests` next to the code, for private logic. Planning tests
+   use `testkit::plan_with(files, rules)` and assert on `out(..)` and `codes(..)`.
+2. **Public-API tests** in `tests/` (M-INTEGRATION-TESTS): `in_process.rs` calls `lexmorph::run`
+   with `Vec<u8>` writers; `cli_integration.rs` runs the binary (`assert_cmd`): exit codes,
+   stream separation, env vars, and `fixture_round_trip(name, warnings)`, which runs
+   `run --write`, compares with `expected/`, reverses to `input/`, then lints.
+3. **Benchmarks**: `cargo bench --bench pipeline` (scan + plan of 400 files). Run it before and
+   after any change to the hot path; keep an optimization only if it measurably helps
+   (M-HOTPATH).
 
-## 7. Tests
-
-Write the failing test first. Every change keeps three layers green:
-
-1. **Unit tests** in `#[cfg(test)] mod tests` next to the code. Planning tests build a project in
-   a temp dir with `testkit::plan_with(files, rules)` and assert on `out(..)` and `codes(..)`.
-2. **In-process command tests** through `lib::run` with `Vec<u8>` writers (see `src/lib.rs`).
-3. **Integration tests** with `assert_cmd` and `predicates`: exit codes, stdout/stderr
-   separation, env vars, and fixture round trips. `fixture_round_trip(name, warnings)` runs
-   `run --write`, compares against `expected/`, reverses back to `input/`, then lints.
-
-Every bug fix and every new capture pattern adds a fixture line or a unit test that failed
-first.
+Test behavior, never restate constants (M-TAUTOLOGICAL-TESTS). Every bug fix and new capture
+pattern adds a test that failed first.
 
 ---
 
 ## 8. Tree-sitter queries
-
-Capture names say what the text is:
 
 | Capture | Meaning |
 |---|---|
@@ -160,24 +185,56 @@ Capture names say what the text is:
 | `@inject.<lang>`, `@inject.content` + `@inject.lang` | parse the region as another language |
 | `@_x` | predicate helper; ignored |
 
-When captures overlap, the higher priority wins: Skip > Def > Import/Include > Name/Class > Text.
-Between equals, the earlier pattern wins.
+Overlaps: Skip > Def > Import/Include > Name/Class > Text; between equals the earlier pattern wins.
 
 ---
 
-## 9. Verification gate
+## 9. Lints and the verification gate
 
-Run before every commit. All three must pass with zero warnings:
+The lint policy lives in `[workspace.lints]` and is as strict as it goes (M-STATIC-VERIFICATION):
+every clippy group (`pedantic`, `nursery`, `cargo` included), the Microsoft lint list, the
+applicable `restriction` lints and strict rustc lints, **all at `deny`**. Plain `cargo build` and
+`cargo clippy` fail on any violation.
+
+- Override one item with `#[expect(lint, reason = "...")]` (M-LINT-OVERRIDE-EXPECT). `#[allow]`
+  only where `expect` cannot work (a lint that fires in some test binaries and not others), and
+  still with a reason.
+- Never weaken the workspace policy to pass the gate. The only workspace-level `allow`s are lints
+  that contradict another kept lint or a guideline, each with a comment.
+- `cargo::unused_dependencies` is denied: remove a crate as soon as nothing uses it.
+
+Run before every commit; all must pass:
 
 ```bash
 cargo fmt --all --check
-cargo clippy --all-targets --all-features -- -D warnings \
-  -W clippy::unwrap_used -W clippy::expect_used -W clippy::indexing_slicing \
-  -W clippy::todo -W clippy::dbg_macro -W clippy::print_stdout
+cargo clippy --all-targets --all-features
 cargo test --all-targets --all-features
+cargo audit                     # CI runs it; install with `cargo install --locked cargo-audit`
 ```
 
-The same lints are set in `[workspace.lints]`, so plain `cargo clippy` and editors enforce them
-too. `cargo::unused_dependencies` is denied: remove a crate as soon as nothing uses it. Never
-hardcode `target/` paths in scripts or CI; use `cargo build --message-format=json-render-diagnostics`
-for artifact discovery.
+Never hardcode `target/` paths in scripts or CI; use
+`cargo build --message-format=json-render-diagnostics` to find artifacts.
+
+---
+
+## 10. Microsoft guidelines: how each applies here
+
+Followed as written: every universal, docs, correctness, project and AI guideline, plus
+M-IMPL-IO, M-IMPL-ASREF, M-STRONG-TYPES, M-NO-GLOB-REEXPORTS, M-NO-PRELUDE, M-AVOID-STATICS
+(the `LANGS` table and its query cache are constant data), M-INTEGRATION-TESTS, M-HOTPATH,
+M-INITIAL-CAPACITY, M-OOBE (only `cargo` and a C compiler are needed).
+
+Decided for this project, with the reason:
+
+| Guideline | Ruling |
+|---|---|
+| M-ERRORS-CANONICAL-STRUCTS | The library exists only for the binary and its tests (`publish = false`), so M-APP-ERROR applies: one `Error` enum, `anyhow` inside the config boundary. |
+| M-MIMALLOC-APPS | Measured: 3000-file run, median 2266 ms (system) vs 2283 ms (mimalloc). No gain, and it adds a C build to the static musl targets. Re-measure if allocation shows up in a profile. |
+| M-FAST-HASHER | Measured with `benches/pipeline.rs`: no difference beyond noise; the maps are small. Std `HashMap` stays. |
+| M-UNSAFE (Miri) | The only `unsafe` is FFI into C grammars, which Miri cannot execute; it is limited to one crate and documented. |
+| M-SMALLER-CRATES | The core has no other consumer; it stays a module tree of the `lexmorph` crate. |
+| M-MOCKABLE-SYSCALLS, M-TEST-UTIL | No library consumers to mock for; tests use real temp directories. |
+| M-STATIC-VERIFICATION: `tests_outside_test_module` | Not enabled: contradicts M-INTEGRATION-TESTS. |
+| M-STATIC-VERIFICATION: `redundant_pub_crate` | Allowed: contradicts rustc's `unreachable_pub`, which is kept. |
+| cargo-hack, cargo-udeps | No feature flags to combine; `cargo::unused_dependencies` replaces udeps. |
+| Async, macro, FFI-crate, service guidelines | Not applicable: no async, no exported macros, no services. |

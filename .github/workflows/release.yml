@@ -30,16 +30,16 @@ jobs:
 
       - uses: actions/checkout@v7
 
+      - name: Install Rust
+        run: rustup toolchain install # the version pinned in rust-toolchain.toml
+
       - name: Check the version
         run: |
-          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "lexmorph") | .version')
           if [ "v$version" != "$TAG" ]; then
             echo "::error::Cargo.toml has version $version, the tag is $TAG"
             exit 1
           fi
-
-      - name: Install Rust
-        run: rustup toolchain install # the version pinned in rust-toolchain.toml
 
       - name: Test
         run: cargo test --locked
@@ -77,15 +77,14 @@ jobs:
         if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
-      - name: Build
-        run: cargo build --release --locked --target "$TARGET"
-
-      - name: Upload
+      - name: Build and upload
+        # Cargo reports where the binary is; never guess target/ paths.
         run: |
-          bin=lexmorph
-          if [[ "$TARGET" == *windows* ]]; then bin=lexmorph.exe; fi
+          bin=$(cargo build --release --locked --target "$TARGET" -p lexmorph --message-format=json-render-diagnostics \
+            | jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable')
+          if command -v cygpath >/dev/null; then bin=$(cygpath -u "$bin"); fi
           archive="lexmorph-$TAG-$TARGET.tar.gz"
-          tar -czf "$archive" -C "target/$TARGET/release" "$bin"
+          tar -czf "$archive" -C "$(dirname "$bin")" "$(basename "$bin")"
           gh release upload "$TAG" "$archive" --repo "$GITHUB_REPOSITORY" --clobber
 
   publish:

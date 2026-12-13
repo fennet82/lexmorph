@@ -1,0 +1,28 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        run: rustup toolchain install # the version pinned in rust-toolchain.toml
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Lint
+        # The lint policy lives in [workspace.lints]; any warning fails.
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+
+      - name: Test
+        run: cargo test --locked --all-targets --all-features
+
+      - name: Audit dependencies
+        run: cargo install --locked cargo-audit && cargo audit

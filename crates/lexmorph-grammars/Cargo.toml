@@ -1,0 +1,21 @@
+[package]
+name = "lexmorph-grammars"
+description = "Tree-sitter grammars lexmorph vendors because no up-to-date crate exists"
+readme = "../../README.md"
+keywords = ["tree-sitter", "grammar", "parser"]
+categories = ["parser-implementations"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+tree-sitter-language.workspace = true
+
+[build-dependencies]
+cc.workspace = true
