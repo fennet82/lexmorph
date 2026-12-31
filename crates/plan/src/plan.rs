@@ -367,30 +367,27 @@ fn plan_path_reference(
     shared: &Shared<'_>,
 ) {
     let relative = snippet.starts_with("./") || snippet.starts_with("../");
-    let escaped = snippet.contains("%20");
     let path = snippet.replace("%20", " ");
+    // what `rewrite_specifier` needs in front: `/x` starts at the project root, and
     // `#include "x.h"` is relative to the including file even without `./`
-    let specifier = if relative { path } else { format!("./{path}") };
-    let rewritten = paths::rewrite_specifier(
-        &scan.relative_path,
-        &specifier,
-        shared.files,
-        shared.folders,
-    )
-    .map(|rewritten_path| {
-        if escaped {
-            rewritten_path.replace(' ', "%20")
-        } else {
-            rewritten_path
-        }
-    })
-    .map(|rewritten_path| {
-        if relative {
-            rewritten_path
-        } else {
-            rewritten_path.trim_start_matches("./").to_owned()
-        }
-    });
+    let (from, prefix) = match path.starts_with('/') {
+        true => (Path::new(""), "."),
+        false if relative => (scan.relative_path.as_path(), ""),
+        false => (scan.relative_path.as_path(), "./"),
+    };
+    let specifier = format!("{prefix}{path}");
+    let rewritten = paths::rewrite_specifier(from, &specifier, shared.files, shared.folders).map(
+        |rewritten_path| {
+            let new = rewritten_path
+                .strip_prefix(prefix)
+                .unwrap_or(&rewritten_path);
+            if snippet.contains("%20") {
+                new.replace(' ', "%20")
+            } else {
+                new.to_owned()
+            }
+        },
+    );
     if let Some(new) = rewritten {
         let edit = Edit {
             range: occurrence.range.clone(),
