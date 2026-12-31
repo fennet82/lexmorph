@@ -42,6 +42,8 @@ pub enum Cut {
     Classes,
     /// `@names`: each identifier in an expression (`{count + 1}`, `@click="add"`).
     Names,
+    /// `@names.format`: each inline argument of a format string (`{count}`, `{count:?}`).
+    Format,
 }
 
 /// Parses a query capture name; `None` for a name lexmorph does not know (a query bug).
@@ -67,6 +69,7 @@ pub fn role(name: &str) -> Option<Role> {
             "name" => (Capture::Name, cut),
             "name.value" => (Capture::Name, Cut::Value),
             "names" => (Capture::Name, Cut::Names),
+            "names.format" => (Capture::Name, Cut::Format),
             "classes" => (Capture::Class, Cut::Classes),
             "import" => (Capture::Import, cut),
             "include" => (Capture::Include, cut),
@@ -155,6 +158,7 @@ impl Collector<'_> {
         let tokens = match cut {
             Cut::Classes => class_tokens(self.source, range),
             Cut::Names => identifier_tokens(self.source, range),
+            Cut::Format => format_arguments(self.source, range),
             Cut::Whole | Cut::Value | Cut::Trim => {
                 let token = cut_range(self.source, range, capture, cut);
                 return self.record_token(token, capture, pattern);
@@ -335,6 +339,20 @@ fn identifier_tokens(source: &str, range: Range<usize>) -> Vec<Range<usize>> {
     })
 }
 
+/// The names inline format arguments use: `bla` in `{bla}` and `{bla:?}`, not in `{{bla}}`.
+fn format_arguments(source: &str, range: Range<usize>) -> Vec<Range<usize>> {
+    identifier_tokens(source, range.clone())
+        .into_iter()
+        .filter(|name| {
+            let before = source.get(range.start..name.start).unwrap_or_default();
+            let after = source.get(name.end..range.end).unwrap_or_default();
+            // `{{` is an escaped brace, so an odd run of them opens an argument
+            let braces = before.len() - before.trim_end_matches('{').len();
+            braces % 2 == 1 && after.starts_with(['}', ':'])
+        })
+        .collect()
+}
+
 /// Embedded regions to parse: content range → (pattern index, region, language).
 type Injections = HashMap<Range<usize>, (usize, tree_sitter::Range, Language)>;
 
@@ -349,7 +367,7 @@ fn cut_range(source: &str, range: Range<usize>, capture: Capture, cut: Cut) -> R
                 || range.clone(),
                 |quoted| range.start + 1..range.start + 1 + quoted.len(),
             ),
-        Cut::Whole | Cut::Classes | Cut::Names => range,
+        Cut::Whole | Cut::Classes | Cut::Names | Cut::Format => range,
     }
 }
 

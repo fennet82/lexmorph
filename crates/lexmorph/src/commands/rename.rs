@@ -4,6 +4,7 @@ use crate::cli::{Common, Format};
 use crate::error::{Error, Status};
 use crate::io::{Output, report};
 use config::Config;
+use plan::collisions::Untouched;
 use plan::finding::{Code, Finding, Severity};
 use plan::{apply, collisions};
 use std::path::Path;
@@ -21,8 +22,12 @@ pub enum Mode {
 ///
 /// # Errors
 ///
-/// [`Error::Config`] for a bad config; [`Error::Io`] when files or output cannot be written.
+/// [`Error::Config`] for a bad config or a path that is not a folder; [`Error::Io`] when files or output cannot be written.
 pub fn run(common: &Common, mode: Mode, write: bool, io: &mut Output<'_>) -> Result<Status, Error> {
+    if !common.path.is_dir() {
+        let path = common.path.display();
+        return Err(Error::Config(anyhow::anyhow!("{path}: not a folder")));
+    }
     let config_path = common
         .config
         .clone()
@@ -44,15 +49,14 @@ pub fn run(common: &Common, mode: Mode, write: bool, io: &mut Output<'_>) -> Res
         Mode::Lint => findings.extend(collisions::lint_findings(&project, &plan)),
         Mode::Run => findings.extend(collisions::collisions(&project, &config, &plan)),
     }
+    let fixing = mode == Mode::Lint && write;
+    if fixing {
+        findings.extend(collisions::merges(&project, &plan, Untouched::Included));
+    }
     // `lint --fix` applies the renames lint reports, so those don't block it
-    let blocking = if mode == Mode::Lint && write {
-        &plan.findings
-    } else {
-        &findings
-    };
-    let has_errors = blocking
-        .iter()
-        .any(|finding| finding.severity == Severity::Error);
+    let has_errors = findings.iter().any(|finding| {
+        finding.severity == Severity::Error && !(fixing && finding.code == Code::Rename)
+    });
 
     let verify = if write && !has_errors {
         apply::write(&project, &plan)?;

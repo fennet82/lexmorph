@@ -19,7 +19,7 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use words::{HitKind, find, token};
+use words::{Hit, HitKind, find, token};
 
 /// One text replacement in a file.
 #[derive(Clone, Debug, Serialize)]
@@ -243,15 +243,9 @@ fn plan_occurrence(
     let renames = hits
         .iter()
         .any(|hit| matches!(hit.kind, HitKind::Rename(_)));
-    if occurrence.capture == Capture::Name
-        && let Some(receiver) = receiver_root(&scan.source, occurrence.range.start)
-        && scan.externals.contains_key(receiver)
-    {
+    if let Some((offset, message)) = library_name(scan, occurrence, snippet, first) {
         if renames {
-            let message = format!(
-                "\"{snippet}\" is a member of \"{receiver}\", which comes from a library import; not renamed"
-            );
-            let at = scan.line_column(occurrence.range.start);
+            let at = scan.line_column(occurrence.range.start + offset);
             warn(plan, &scan.relative_path, at, Code::External, message);
         }
         return;
@@ -315,6 +309,37 @@ fn plan_occurrence(
             }
         }
     }
+}
+
+/// Where in `snippet` to warn, and why, if a library owns the name or what it is a member of.
+fn library_name(
+    scan: &File,
+    occurrence: &Occurrence,
+    snippet: &str,
+    first: &Hit,
+) -> Option<(usize, String)> {
+    if occurrence.capture != Capture::Name {
+        return None;
+    }
+    if is_library_name(scan, snippet) {
+        let message = format!("\"{snippet}\" comes from a library import; not renamed");
+        return Some((first.range.start, message));
+    }
+    let receiver = receiver_root(&scan.source, occurrence.range.start)
+        .filter(|receiver| scan.externals.contains_key(*receiver))?;
+    let message = format!(
+        "\"{snippet}\" is a member of \"{receiver}\", which comes from a library import; not renamed"
+    );
+    Some((0, message))
+}
+
+/// Whether `name` is bound by a library import here and nothing in this file redefines it.
+fn is_library_name(scan: &File, name: &str) -> bool {
+    scan.externals.contains_key(name)
+        && !scan.occurrences.iter().any(|occurrence| {
+            matches!(occurrence.capture, Capture::Def(_))
+                && scan.source.get(occurrence.range.clone()) == Some(name)
+        })
 }
 
 /// The first name of the member chain before `start` (`chart` in `chart.options.x`).

@@ -212,3 +212,72 @@ fn python_import_of_the_own_package_is_not_external() {
     assert_eq!(out(&project, &plan, "main.py"), expected);
     assert_eq!(codes(&plan), vec![(5, 53, "external")]);
 }
+
+#[test]
+fn every_way_to_load_a_module_follows_the_move() {
+    let source = "const a = require(\"./bla\");\nconst b = import(\"./bla.js\");\njest.mock(\"./bla\", () => ({}));\nconst w = new URL(\"./bla.js\", import.meta.url);\n";
+    let expected = source.replace("./bla", "./hello");
+    for main in ["main.js", "main.ts", "main.tsx"] {
+        let files = [("bla.js", "export const x = 1;\n"), (main, source)];
+        let (_dir, project, _, plan) = plan_for(&files, r#"["file"]"#, "[]");
+        assert_eq!(out(&project, &plan, main), expected, "{main}");
+    }
+    let files = [
+        ("bla.ts", "export type X = 1;\n"),
+        ("main.ts", "type Q = import(\"./bla\").X;\n"),
+    ];
+    let (_dir, project, _, plan) = plan_for(&files, r#"["file"]"#, "[]");
+    assert_eq!(
+        out(&project, &plan, "main.ts"),
+        "type Q = import(\"./hello\").X;\n"
+    );
+}
+
+#[test]
+fn python_imported_names_follow_their_definition() {
+    let files = [
+        ("util.py", "def get_bla(): pass\n"),
+        (
+            "main.py",
+            "from util import get_bla\nfrom .util import (get_bla as again)\nget_bla()\n",
+        ),
+    ];
+    let (_dir, project, _, plan) = plan_for(&files, r#"["function"]"#, "[]");
+    assert_eq!(
+        out(&project, &plan, "main.py"),
+        files[1].1.replace("get_bla", "get_hello")
+    );
+    assert_eq!(codes(&plan), vec![]);
+}
+
+#[test]
+fn a_name_imported_from_a_library_is_left_even_if_the_project_defines_it_too() {
+    let files = [
+        ("util.py", "def get_bla(): pass\n"),
+        (
+            "main.py",
+            "from lib import get_bla\nfrom lib import get_bla as again\nget_bla()\n",
+        ),
+        ("util.ts", "export function getBla() {}\n"),
+        (
+            "main.ts",
+            "import { getBla } from \"lib\";\nimport { getBla as again } from \"lib\";\ngetBla();\n",
+        ),
+    ];
+    let (_dir, project, _, plan) = plan_for(&files, r#"["function"]"#, "[]");
+    for (name, source) in [files[1], files[3]] {
+        assert_eq!(out(&project, &plan, name), source);
+    }
+}
+
+#[test]
+fn rust_inline_format_arguments_follow_the_variable() {
+    let source =
+        "fn main() {\n    let bla = 1;\n    println!(\"bla {bla} {bla:?} {{bla}} {}\", bla);\n}\n";
+    let files = [("a.rs", source)];
+    let (_dir, project, _, plan) = plan_for(&files, r#"["variable"]"#, "[]");
+    let expected = "fn main() {\n    let hello = 1;\n    println!(\"bla {hello} {hello:?} {{bla}} {}\", hello);\n}\n";
+    assert_eq!(out(&project, &plan, "a.rs"), expected);
+    let (_dir, project, _, plan) = plan_for(&files, r#"["variable", "string"]"#, "[]");
+    assert_eq!(out(&project, &plan, "a.rs"), source.replace("bla", "hello"));
+}

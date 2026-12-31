@@ -1,4 +1,4 @@
-//! Writes a plan to disk (edits, then file and folder renames) and runs the `verify` commands.
+//! Writes a plan to disk (edits, file and folder renames) and runs the `verify` commands.
 
 use crate::{Plan, apply_edits};
 use config::Config;
@@ -6,35 +6,52 @@ use scan::Project;
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::{Error, ErrorKind, Result, Write as _};
 use std::path::{Path, PathBuf};
 
-/// Suffix of the staged copies; a run that dies mid-way leaves only these behind.
+/// Suffix of an edited file's new text until it is moved into place.
 const STAGED: &str = ".lexmorph-staged";
 
-/// `path` with [`STAGED`] appended to its file name.
-fn staged(path: &Path) -> PathBuf {
+/// Suffix of an original while its replacement is moved into place.
+const ORIGINAL: &str = ".lexmorph-original";
+
+/// `path` with `suffix` appended to its file name.
+fn beside(path: &Path, suffix: &str) -> PathBuf {
     let mut os_path = path.as_os_str().to_owned();
-    os_path.push(STAGED);
+    os_path.push(suffix);
     PathBuf::from(os_path)
 }
 
-/// Writes the edits, then renames files and folders.
+/// `error` with the path it is about; the kind is kept.
+fn at(path: &Path, error: &Error) -> Error {
+    Error::new(error.kind(), format!("{}: {error}", path.display()))
+}
+
+/// Writes the edits and renames files and folders: all of it, or nothing.
 ///
-/// Every edited file is first written to a staged copy beside it, so a failure while writing
-/// changes nothing. Files are then moved through staged names, so a swap (`bla.ts` ↔
-/// `hello.ts`) never overwrites one with the other.
+/// New text is staged beside each file, then every original is set aside, then everything
+/// moves to its final name, so a swap (`bla.ts` ↔ `hello.ts`) never overwrites one with the
+/// other. A failure on the way undoes the steps already done.
 ///
 /// # Errors
 ///
-/// Fails when a staged copy cannot be written (after removing the copies already written), or
-/// when a staged file cannot be moved into place; moves done before that stay.
-pub fn write(project: &Project, plan: &Plan) -> std::io::Result<()> {
-    let written = stage_edits(project, plan)?;
-    // ponytail: a rename that fails here leaves earlier ones done; a journal could roll back
-    for target in &written {
-        fs::rename(staged(target), target)?;
+/// Fails when a file cannot be written or moved, when a path it needs is taken, or when a file
+/// changed on disk since it was scanned. The project is then as it was, unless the error says
+/// that a file could not be restored.
+pub fn write(project: &Project, plan: &Plan) -> Result<()> {
+    let mut journal = Journal::default();
+    if let Err(error) = place(project, plan, &mut journal) {
+        let error = journal.undo(error);
+        for new in plan.folders.values().rev() {
+            // a folder left empty by the undo is only clutter
+            let _cleanup: Result<()> = fs::remove_dir(project.root.join(new));
+        }
+        return Err(error);
     }
-    move_files(&project.root, plan)?;
+    for path in plan.edits.keys() {
+        let original = beside(&project.root.join(path), ORIGINAL);
+        fs::remove_file(&original).map_err(|error| at(&original, &error))?;
+    }
     // deepest first; a dir that still holds files (out of scope or ignored) stays
     for old in plan.folders.keys().rev() {
         remove_if_empty(&project.root.join(old))?;
@@ -42,52 +59,114 @@ pub fn write(project: &Project, plan: &Plan) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Writes every edited file to its staged copy; on failure removes the copies already written.
-fn stage_edits(project: &Project, plan: &Plan) -> std::io::Result<Vec<PathBuf>> {
-    let mut written: Vec<PathBuf> = Vec::with_capacity(plan.edits.len());
-    for (path, edits) in &plan.edits {
-        let Some(scan) = project.scan(path) else {
-            continue;
+/// The undoable part of [`write`]: stages, sets the originals aside, moves into place.
+fn place(project: &Project, plan: &Plan, journal: &mut Journal) -> Result<()> {
+    for path in plan.edits.keys() {
+        journal.stage(project, plan, path)?;
+    }
+    let touched: BTreeSet<&PathBuf> = plan.edits.keys().chain(plan.files.keys()).collect();
+    for path in &touched {
+        let file = project.root.join(path);
+        let original = beside(&file, ORIGINAL);
+        journal.rename(&file, &original)?;
+        if plan.edits.contains_key(*path) {
+            check_unchanged(project, path, &original)?;
+        }
+    }
+    for path in touched {
+        let new = project.root.join(plan.files.get(path).unwrap_or(path));
+        if let Some(parent) = new.parent() {
+            fs::create_dir_all(parent).map_err(|error| at(parent, &error))?;
+        }
+        let suffix = if plan.edits.contains_key(path) {
+            STAGED
+        } else {
+            ORIGINAL
         };
-        let target = project.root.join(path);
-        if let Err(error) = fs::write(staged(&target), apply_edits(&scan.source, edits)) {
-            for done in &written {
-                // the originals are untouched; a staged copy left behind is only clutter
-                let _cleanup: std::io::Result<()> = fs::remove_file(staged(done));
-            }
-            return Err(error);
-        }
-        written.push(target);
-    }
-    Ok(written)
-}
-
-/// Moves renamed files out of the way first, then into place, so swaps never overwrite.
-fn move_files(root: &Path, plan: &Plan) -> std::io::Result<()> {
-    for old in plan.files.keys() {
-        let from = root.join(old);
-        fs::rename(&from, staged(&from))?;
-    }
-    for (old, new) in &plan.files {
-        let to = root.join(new);
-        if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::rename(staged(&root.join(old)), to)?;
+        journal.rename(&beside(&project.root.join(path), suffix), &new)?;
     }
     Ok(())
 }
 
+/// Fails if the file at `path`, now set aside as `original`, is not the text that was scanned.
+fn check_unchanged(project: &Project, path: &Path, original: &Path) -> Result<()> {
+    let text = fs::read(original).map_err(|error| at(original, &error))?;
+    if project
+        .scan(path)
+        .is_some_and(|scan| scan.source.as_bytes() == text)
+    {
+        return Ok(());
+    }
+    let message = format!("{}: changed during the run; run again", path.display());
+    Err(Error::other(message))
+}
+
+/// The steps done so far, so that a failure can undo them.
+#[derive(Debug, Default)]
+struct Journal {
+    /// Staged files written.
+    staged: Vec<PathBuf>,
+    /// Renames done, as (from, to).
+    renames: Vec<(PathBuf, PathBuf)>,
+}
+
+impl Journal {
+    /// Writes the new text of `path` to its staged file, with the original's permissions.
+    fn stage(&mut self, project: &Project, plan: &Plan, path: &Path) -> Result<()> {
+        let (Some(scan), Some(edits)) = (project.scan(path), plan.edits.get(path)) else {
+            return Ok(());
+        };
+        let target = project.root.join(path);
+        let staged = beside(&target, STAGED);
+        // `create_new` never opens what is already there, so a planted symlink is not followed
+        let mut file = fs::File::create_new(&staged).map_err(|error| at(&staged, &error))?;
+        self.staged.push(staged.clone());
+        file.write_all(apply_edits(&scan.source, edits).as_bytes())
+            .and_then(|()| file.set_permissions(fs::metadata(&target)?.permissions()))
+            .map_err(|error| at(&staged, &error))
+    }
+
+    /// Renames `from` to `to`, refusing to replace anything already there.
+    fn rename(&mut self, from: &Path, to: &Path) -> Result<()> {
+        if to.symlink_metadata().is_ok() {
+            return Err(at(to, &Error::from(ErrorKind::AlreadyExists)));
+        }
+        fs::rename(from, to).map_err(|error| at(from, &error))?;
+        self.renames.push((from.to_path_buf(), to.to_path_buf()));
+        Ok(())
+    }
+
+    /// Undoes every step, newest first; returns `error` with any file it could not restore.
+    fn undo(self, error: Error) -> Error {
+        let mut stuck = Vec::new();
+        for (from, to) in self.renames.iter().rev() {
+            // something new at `from` was written by another program: keep both
+            if from.symlink_metadata().is_ok() || fs::rename(to, from).is_err() {
+                stuck.push(format!("{} from {}", from.display(), to.display()));
+            }
+        }
+        for staged in &self.staged {
+            // the original is back in place; a staged copy left behind is only clutter
+            let _cleanup: Result<()> = fs::remove_file(staged);
+        }
+        if stuck.is_empty() {
+            return error;
+        }
+        let message = format!("{error}; could not restore {}", stuck.join(", "));
+        Error::new(error.kind(), message)
+    }
+}
+
 /// Removes `dir` if it is empty; one that still holds files, or is gone already, is fine.
-fn remove_if_empty(dir: &Path) -> std::io::Result<()> {
+fn remove_if_empty(dir: &Path) -> Result<()> {
     match fs::remove_dir(dir) {
         Err(error)
             if !matches!(
                 error.kind(),
-                std::io::ErrorKind::DirectoryNotEmpty | std::io::ErrorKind::NotFound
+                ErrorKind::DirectoryNotEmpty | ErrorKind::NotFound
             ) =>
         {
-            Err(error)
+            Err(at(dir, &error))
         }
         Ok(()) | Err(_) => Ok(()),
     }
@@ -141,4 +220,29 @@ pub fn verify(project: &Project, config: &Config, plan: &Plan) -> Vec<Verified> 
             Verified { command, ok }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::plan_for;
+
+    #[test]
+    fn a_file_saved_during_the_run_is_not_overwritten() {
+        let files = [
+            ("a.ts", "const blaA = 1;\n"),
+            ("bla.ts", "const bla = 1;\n"),
+        ];
+        let (dir, project, _, plan) = plan_for(&files, r#"["variable", "file"]"#, "[]");
+        let saved = "const bla = 1; // saved\n";
+        fs::write(dir.path().join("bla.ts"), saved).unwrap();
+        let error = write(&project, &plan).unwrap_err();
+        assert!(error.to_string().contains("bla.ts: changed"), "{error}");
+        let read = |file: &str| fs::read_to_string(dir.path().join(file)).unwrap();
+        assert_eq!(
+            (read("a.ts").as_str(), read("bla.ts").as_str()),
+            (files[0].1, saved)
+        );
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
 }

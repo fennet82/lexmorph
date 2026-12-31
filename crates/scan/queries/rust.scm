@@ -18,3 +18,6 @@
 (string_content) @text.string
 (line_comment) @text.comment
 (block_comment) @text.comment
+; inline format arguments: println!("{bla:?}")
+(macro_invocation (token_tree (string_literal (string_content) @names.format)))
+(macro_invocation (token_tree (raw_string_literal (string_content) @names.format)))

@@ -2,9 +2,10 @@
 
 use crate::finding::{Code, Finding, Severity};
 use crate::{Edit, Plan, build};
-use config::Config;
+use config::{Config, Kind};
 use rayon::prelude::*;
 use scan::{Capture, Project};
+use std::collections::HashMap;
 use std::ops::Range;
 use words::token;
 
@@ -33,20 +34,6 @@ pub fn collisions(project: &Project, config: &Config, plan: &Plan) -> Vec<Findin
             });
         }
     };
-    // plan.edits are sorted by start (see build)
-    let edits_in = |scan: &scan::File, range: &Range<usize>| -> &[Edit] {
-        let all = plan
-            .edits
-            .get(&scan.relative_path)
-            .map_or(&[][..], Vec::as_slice);
-        let from = all.partition_point(|edit| edit.range.start < range.start);
-        let rest = all.get(from..).unwrap_or_default();
-        let count = rest
-            .iter()
-            .take_while(|edit| edit.range.end <= range.end)
-            .count();
-        rest.get(..count).unwrap_or_default()
-    };
     for (path, edits) in &reversed_plan.edits {
         let Some(scan) = project.scan(path) else {
             continue;
@@ -54,13 +41,11 @@ pub fn collisions(project: &Project, config: &Config, plan: &Plan) -> Vec<Findin
         // a target word that is itself renamed away (a chain or swap) frees its name
         for edit in edits
             .iter()
-            .filter(|edit| edits_in(scan, &edit.range).is_empty())
+            .filter(|edit| edits_in(plan, scan, &edit.range).is_empty())
         {
             push(&mut out, scan, edit.range.start);
         }
     }
-    let is_identifier =
-        |capture: Capture| matches!(capture, Capture::Def(_) | Capture::Name | Capture::Class);
     // every identifier text forward would produce
     let produced: std::collections::HashSet<String> = project
         .scans
@@ -70,7 +55,7 @@ pub fn collisions(project: &Project, config: &Config, plan: &Plan) -> Vec<Findin
                 .iter()
                 .filter(|occurrence| is_identifier(occurrence.capture))
                 .filter_map(move |occurrence| {
-                    let inside = edits_in(scan, &occurrence.range);
+                    let inside = edits_in(plan, scan, &occurrence.range);
                     (!inside.is_empty()).then(|| after_edits(scan, &occurrence.range, inside))
                 })
         })
@@ -90,7 +75,7 @@ pub fn collisions(project: &Project, config: &Config, plan: &Plan) -> Vec<Findin
                         .unwrap_or_default();
                     produced.contains(text)
                         && !config.keep.contains(text)
-                        && edits_in(scan, &occurrence.range).is_empty()
+                        && edits_in(plan, scan, &occurrence.range).is_empty()
                 })
                 .map(move |occurrence| (scan, occurrence.range.start))
         })
@@ -99,6 +84,86 @@ pub fn collisions(project: &Project, config: &Config, plan: &Plan) -> Vec<Findin
         push(&mut out, scan, at);
     }
     out.extend(path_collisions(&reversed_plan, plan));
+    out.extend(merges(project, plan, Untouched::Reported));
+    out
+}
+
+/// Whether `capture` is a name in code or markup, not text or a path.
+const fn is_identifier(capture: Capture) -> bool {
+    matches!(capture, Capture::Def(_) | Capture::Name | Capture::Class)
+}
+
+/// The edits inside `range`; a file's edits are sorted by start (see [`build`]).
+fn edits_in<'a>(plan: &'a Plan, scan: &scan::File, range: &Range<usize>) -> &'a [Edit] {
+    let all = plan
+        .edits
+        .get(&scan.relative_path)
+        .map_or(&[][..], Vec::as_slice);
+    let from = all.partition_point(|edit| edit.range.start < range.start);
+    let rest = all.get(from..).unwrap_or_default();
+    let count = rest
+        .iter()
+        .take_while(|edit| edit.range.end <= range.end)
+        .count();
+    rest.get(..count).unwrap_or_default()
+}
+
+/// Whether [`merges`] looks at names the plan leaves alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Untouched {
+    /// They count: renaming `bla` to an existing `hello` merges the two.
+    Included,
+    /// [`collisions`] reports them already, project-wide.
+    Reported,
+}
+
+/// Errors for different names one file defines that would end up as the same name.
+#[must_use]
+pub fn merges(project: &Project, plan: &Plan, untouched: Untouched) -> Vec<Finding> {
+    project
+        .scans
+        .iter()
+        .filter(|scan| plan.edits.contains_key(&scan.relative_path))
+        .flat_map(|scan| merges_in(scan, plan, untouched))
+        .collect()
+}
+
+/// [`merges`] for one file.
+fn merges_in(scan: &scan::File, plan: &Plan, untouched: Untouched) -> Vec<Finding> {
+    // new name (selectors apart from code names) → the first old name that becomes it
+    let mut owners: HashMap<(bool, String), &str> = HashMap::new();
+    let mut out = Vec::new();
+    for occurrence in &scan.occurrences {
+        let Capture::Def(kind) = occurrence.capture else {
+            continue;
+        };
+        let inside = edits_in(plan, scan, &occurrence.range);
+        if inside.is_empty() && untouched == Untouched::Reported {
+            continue;
+        }
+        let old = scan
+            .source
+            .get(occurrence.range.clone())
+            .unwrap_or_default();
+        let new = after_edits(scan, &occurrence.range, inside);
+        let first = *owners
+            .entry((kind == Kind::Selector, new.clone()))
+            .or_insert(old);
+        if first == old {
+            continue;
+        }
+        let (line, column) = scan.line_column(occurrence.range.start);
+        out.push(Finding {
+            path: scan.relative_path.clone(),
+            line,
+            column,
+            severity: Severity::Error,
+            code: Code::Collision,
+            message: format!(
+                "\"{first}\" and \"{old}\" would both be \"{new}\"; add one to keep or rename it"
+            ),
+        });
+    }
     out
 }
 
