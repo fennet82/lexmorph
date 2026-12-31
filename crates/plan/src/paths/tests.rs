@@ -1,6 +1,7 @@
 //! Tests for file and folder renames and import rewriting.
 
 use super::*;
+use crate::finding::Severity;
 
 fn project_with(paths: &[&str], keep: &str) -> (tempfile::TempDir, Project, Config) {
     let dir = tempfile::tempdir().unwrap();

@@ -281,3 +281,25 @@ fn rust_inline_format_arguments_follow_the_variable() {
     let (_dir, project, _, plan) = plan_for(&files, r#"["variable", "string"]"#, "[]");
     assert_eq!(out(&project, &plan, "a.rs"), source.replace("bla", "hello"));
 }
+
+#[test]
+fn rust_use_of_another_crate_in_the_workspace_is_renamed() {
+    let main = "mod inner;\nuse my_words::bla::{Bla, make_bla};\nuse inner::BlaKind;\nuse other::BlaThing;\nfn main() {\n    let bla = make_bla();\n    my_words::bla::Bla::new(bla);\n}\n";
+    let files = [
+        ("words/Cargo.toml", "[package]\nname = \"my-words\"\n"),
+        (
+            "words/src/bla.rs",
+            "pub struct Bla;\npub fn make_bla() -> Bla { Bla }\n",
+        ),
+        ("app/src/inner.rs", "pub enum BlaKind {}\n"),
+        ("app/src/main.rs", main),
+    ];
+    let (_dir, project, _, plan) = plan_for(&files, r#"["function", "type", "variable"]"#, "[]");
+    // modules (`bla::`) are never renamed, even when a variable has the same name
+    let expected = main
+        .replace("{Bla, make_bla}", "{Hello, make_hello}")
+        .replace("BlaKind", "HelloKind")
+        .replace("let bla = make_bla", "let hello = make_hello")
+        .replace("::Bla::new(bla)", "::Hello::new(hello)");
+    assert_eq!(out(&project, &plan, "app/src/main.rs"), expected);
+}

@@ -9,10 +9,12 @@ use std::path::{Path, PathBuf};
     reason = "symlinks are skipped on purpose: renaming through one escapes the project"
 )]
 pub fn walk(root: &Path, config: &Config) -> Vec<(PathBuf, Option<usize>)> {
-    let skip = config
-        .path
-        .as_ref()
-        .and_then(|path| path.canonicalize().ok());
+    // renaming a config's own words would undo the config
+    let configs: Vec<PathBuf> = config
+        .sources
+        .iter()
+        .filter_map(|path| path.canonicalize().ok())
+        .collect();
     let mut out: Vec<_> = ignore::WalkBuilder::new(root)
         .require_git(false)
         .hidden(false)
@@ -29,7 +31,13 @@ pub fn walk(root: &Path, config: &Config) -> Vec<(PathBuf, Option<usize>)> {
         .build()
         .filter_map(Result::ok)
         .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
-        .filter(|entry| skip.is_none() || entry.path().canonicalize().ok() != skip)
+        .filter(|entry| {
+            configs.is_empty()
+                || !entry
+                    .path()
+                    .canonicalize()
+                    .is_ok_and(|path| configs.contains(&path))
+        })
         .filter_map(|entry| entry.path().strip_prefix(root).ok().map(Path::to_path_buf))
         .map(|relative_path| {
             let rule = config.rule_for(&relative_path);
@@ -50,9 +58,14 @@ mod tests {
     const CFG: &str = "[[words]]\nfrom = \"bla\"\nto = \"hello\"\n[files.\"**/*\"]\nkinds = []\n";
 
     #[test]
-    fn walk_skips_config_file() {
+    fn walk_skips_every_config_file() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("lexmorph.toml"), CFG).unwrap();
+        fs::write(
+            dir.path().join("lexmorph.toml"),
+            "extends = [\"base.toml\"]\n",
+        )
+        .unwrap();
+        fs::write(dir.path().join("base.toml"), CFG).unwrap();
         fs::write(dir.path().join("a.ts"), "const bla = 1;").unwrap();
         let config = Config::load(&dir.path().join("lexmorph.toml")).unwrap();
         assert_eq!(

@@ -1,6 +1,6 @@
 //! Refuses renames whose new name already exists, and the `lint` findings.
 
-use crate::finding::{Code, Finding, Severity};
+use crate::finding::{Code, Finding};
 use crate::{Edit, Plan, build};
 use config::{Config, Kind};
 use rayon::prelude::*;
@@ -24,14 +24,12 @@ pub fn collisions(project: &Project, config: &Config, plan: &Plan) -> Vec<Findin
                     .get(token(&scan.source, at..at))
                     .unwrap_or_default()
             );
-            out.push(Finding {
-                path: scan.relative_path.clone(),
-                line,
-                column,
-                severity: Severity::Error,
-                code: Code::Collision,
+            out.push(Finding::new(
+                &scan.relative_path,
+                (line, column),
+                Code::Collision,
                 message,
-            });
+            ));
         }
     };
     for (path, edits) in &reversed_plan.edits {
@@ -153,16 +151,14 @@ fn merges_in(scan: &scan::File, plan: &Plan, untouched: Untouched) -> Vec<Findin
             continue;
         }
         let (line, column) = scan.line_column(occurrence.range.start);
-        out.push(Finding {
-            path: scan.relative_path.clone(),
-            line,
-            column,
-            severity: Severity::Error,
-            code: Code::Collision,
-            message: format!(
+        out.push(Finding::new(
+            &scan.relative_path,
+            (line, column),
+            Code::Collision,
+            format!(
                 "\"{first}\" and \"{old}\" would both be \"{new}\"; add one to keep or rename it"
             ),
-        });
+        ));
     }
     out
 }
@@ -187,14 +183,7 @@ fn path_collisions(reversed_plan: &Plan, plan: &Plan) -> Vec<Finding> {
             "\"{}\" already exists; add it to keep or rename it",
             old.display()
         );
-        out.push(Finding {
-            path: old.clone(),
-            line: 0,
-            column: 0,
-            severity: Severity::Error,
-            code: Code::Collision,
-            message,
-        });
+        out.push(Finding::new(old, (0, 0), Code::Collision, message));
     }
     out
 }
@@ -215,26 +204,12 @@ pub fn lint_findings(project: &Project, plan: &Plan) -> Vec<Finding> {
                 edit.new,
                 edit.kind.as_str()
             );
-            out.push(Finding {
-                path: path.clone(),
-                line,
-                column,
-                severity: Severity::Error,
-                code: Code::Rename,
-                message,
-            });
+            out.push(Finding::new(path, (line, column), Code::Rename, message));
         }
     }
     for (old, new) in plan.files.iter().chain(&plan.folders) {
         let message = format!("rename to {}", new.display());
-        out.push(Finding {
-            path: old.clone(),
-            line: 0,
-            column: 0,
-            severity: Severity::Error,
-            code: Code::Rename,
-            message,
-        });
+        out.push(Finding::new(old, (0, 0), Code::Rename, message));
     }
     out
 }
@@ -258,6 +233,7 @@ fn after_edits(scan: &scan::File, range: &Range<usize>, inside: &[Edit]) -> Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::finding::Severity;
     use crate::testkit::*;
 
     #[test]

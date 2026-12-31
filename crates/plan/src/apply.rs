@@ -182,9 +182,19 @@ pub struct Verified {
     pub ok: bool,
 }
 
-/// Runs each distinct `verify` command of a rule that touched something.
+/// A `verify` command a plan calls for.
+#[derive(Clone, Debug, Serialize)]
+pub struct Check {
+    /// The shell command, as written in the config.
+    #[serde(rename = "cmd")]
+    pub command: String,
+    /// The config files its rule is written in, nearest first.
+    pub sources: Vec<PathBuf>,
+}
+
+/// Each distinct `verify` command of a rule whose files the plan changes.
 #[must_use]
-pub fn verify(project: &Project, config: &Config, plan: &Plan) -> Vec<Verified> {
+pub fn checks(project: &Project, config: &Config, plan: &Plan) -> Vec<Check> {
     let touched: BTreeSet<usize> = project
         .files
         .iter()
@@ -196,14 +206,23 @@ pub fn verify(project: &Project, config: &Config, plan: &Plan) -> Vec<Verified> 
     let mut seen = BTreeSet::new();
     touched
         .into_iter()
-        .filter_map(|rule_index| {
-            config
-                .rules
-                .get(rule_index)
-                .and_then(|rule| rule.verify.clone())
+        .filter_map(|rule_index| config.rules.get(rule_index))
+        .filter_map(|rule| {
+            let command = rule.verify.clone()?;
+            seen.insert(command.clone()).then(|| Check {
+                command,
+                sources: rule.sources.clone(),
+            })
         })
-        .filter(|command| seen.insert(command.clone()))
-        .map(|command| {
+        .collect()
+}
+
+/// Runs `checks` in the project root.
+#[must_use]
+pub fn verify(project: &Project, checks: &[Check]) -> Vec<Verified> {
+    checks
+        .iter()
+        .map(|check| {
             // child stdout goes to stderr so `--format json` stdout stays parseable
             let (shell, flag) = if cfg!(windows) {
                 ("cmd", "/C")
@@ -212,12 +231,15 @@ pub fn verify(project: &Project, config: &Config, plan: &Plan) -> Vec<Verified> 
             };
             let ok = std::process::Command::new(shell)
                 .arg(flag)
-                .arg(&command)
+                .arg(&check.command)
                 .current_dir(&project.root)
                 .stdout(std::io::stderr())
                 .status()
                 .is_ok_and(|status| status.success());
-            Verified { command, ok }
+            Verified {
+                command: check.command.clone(),
+                ok,
+            }
         })
         .collect()
 }

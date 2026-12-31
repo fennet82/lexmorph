@@ -1,6 +1,6 @@
 //! File and folder renames, and rewriting relative imports that point at them.
 
-use crate::finding::{Code, Finding, Severity};
+use crate::finding::{Code, Finding};
 use config::{Config, Kind};
 use scan::Project;
 use std::collections::BTreeMap;
@@ -29,18 +29,6 @@ fn moved(path: &Path, dirs: &BTreeMap<PathBuf, String>) -> PathBuf {
     new
 }
 
-/// A file-level finding (no line or column).
-fn finding(path: &Path, severity: Severity, code: Code, message: String) -> Finding {
-    Finding {
-        path: path.to_path_buf(),
-        line: 0,
-        column: 0,
-        severity,
-        code,
-        message,
-    }
-}
-
 /// Whether `config.keep` lists `path` (with `/` separators).
 fn is_kept(config: &Config, path: &Path) -> bool {
     config
@@ -56,7 +44,7 @@ fn is_taken(path: &Path) -> bool {
 /// Error for a rename whose target path is taken.
 fn target_exists(path: &Path, new: &Path) -> Finding {
     let message = format!("cannot rename to \"{}\": it already exists", new.display());
-    finding(path, Severity::Error, Code::TargetExists, message)
+    Finding::new(path, (0, 0), Code::TargetExists, message)
 }
 
 /// File and folder renames for the files rules cover, with their findings.
@@ -179,7 +167,7 @@ fn folder_candidates(
                     "folder \"{}\" contains files outside the configured globs; not renamed",
                     dir.display()
                 );
-                findings.push(finding(dir, Severity::Warning, Code::FolderScope, message));
+                findings.push(Finding::new(dir, (0, 0), Code::FolderScope, message));
             }
             continue;
         }

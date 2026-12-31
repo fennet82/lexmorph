@@ -139,6 +139,7 @@ fn scan_file(
     relative_path: &Path,
     rule: usize,
     words: &[String],
+    crates: &HashSet<String>,
     config: &Config,
 ) -> File {
     let mut scanned = File {
@@ -175,6 +176,7 @@ fn scan_file(
         parser,
         source: &scanned.source,
         words,
+        crates,
         config,
         best: capture::Best::default(),
         skipped: Vec::new(),
@@ -241,11 +243,12 @@ pub fn project(root: &Path, config: &Config) -> Project {
     use rayon::prelude::*;
     let files = walk::walk(root, config);
     let words = all_words(config);
+    let crates = own_crates(root, &files);
     let scans: Vec<File> = files
         .par_iter()
         .filter_map(|(relative_path, rule)| rule.map(|rule_index| (relative_path, rule_index)))
         .map_init(tree_sitter::Parser::new, |parser, (relative_path, rule)| {
-            scan_file(parser, root, relative_path, rule, &words, config)
+            scan_file(parser, root, relative_path, rule, &words, &crates, config)
         })
         .collect();
     let modules = project_modules(root, &files);
@@ -265,6 +268,23 @@ pub fn project(root: &Path, config: &Config) -> Project {
         scans,
         index,
     }
+}
+
+/// The names every `Cargo.toml` in the project declares, as Rust code writes them.
+fn own_crates(root: &Path, files: &[(PathBuf, Option<usize>)]) -> HashSet<String> {
+    files
+        .iter()
+        .filter(|(relative_path, _)| relative_path.ends_with("Cargo.toml"))
+        // an unreadable manifest only means its crate's imports are flagged, not renamed
+        .filter_map(|(relative_path, _)| std::fs::read_to_string(root.join(relative_path)).ok())
+        .flat_map(|manifest| {
+            manifest
+                .lines()
+                .filter_map(|line| line.strip_prefix("name")?.trim_start().strip_prefix('='))
+                .map(|name| name.trim().trim_matches('"').replace('-', "_"))
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 /// Names an import can use to reach the project: folders, file stems, the `package.json` name.

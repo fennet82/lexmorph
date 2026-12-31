@@ -1,0 +1,32 @@
+
+# Tokens that contain the word but must never change, such as a library's name.
+keep = []
+
+# More paths to skip, from the project root: "**/generated" skips every such folder.
+exclude = []
+@words@
+# What may change, per file. The first matching glob wins, so put specific ones first.
+# `string` is left out everywhere: strings often hold URLs, keys and messages sent elsewhere.
+# Add `verify = "npx tsc --noEmit"` to a rule to run a check after `lexmorph run --write`.
+[files."**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"]
+kinds = ["function", "type", "variable", "parameter", "field", "label", "comment", "selector", "file", "folder"]
+
+[files."**/*.{go,rs,java,cs,py,c,h,cc,cpp,hpp,kt,swift,php,rb,sh,scala,dart,lua,ex,exs}"]
+kinds = ["function", "type", "variable", "parameter", "field", "label", "comment", "file", "folder"]
+
+[files."**/*.{html,vue,svelte,astro}"]
+kinds = ["function", "type", "variable", "parameter", "field", "comment", "selector", "text", "file", "folder"]
+
+[files."**/*.{css,scss,less}"]
+kinds = ["selector", "variable", "function", "comment", "file", "folder"]
+
+[files."**/*.{json,jsonc,yaml,yml,toml,ini,xml}"]
+kinds = ["field", "comment"]
+
+[files."**/*.md"]
+kinds = ["text"]
+
+# A rename here changes something outside the repository (a database, an API, stored data),
+# so nothing is renamed until you list kinds, such as ["type", "field"].
+[files."**/*.{sql,graphql,proto,tf}"]
+kinds = []

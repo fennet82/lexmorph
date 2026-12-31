@@ -304,6 +304,7 @@ fn skill_config_template_parses() {
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("lexmorph.toml"), toml).unwrap();
+    fs::write(dir.path().join("a.ts"), "const bla = 1;\n").unwrap();
     let (code, out) = lexmorph(dir.path(), &["run"]);
     assert_eq!(code, 0, "{out}");
 }

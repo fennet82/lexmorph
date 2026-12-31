@@ -16,6 +16,15 @@ pub enum Mode {
     Substring,
 }
 
+impl std::fmt::Display for Mode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.pad(match self {
+            Self::Segment => "segment",
+            Self::Substring => "substring",
+        })
+    }
+}
+
 /// One dictionary entry, as lowercase words (`user id` → `["user", "id"]`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pair {

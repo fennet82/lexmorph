@@ -1,11 +1,11 @@
 //! Which language a file is in: the `[languages.<name>]` tables of `default.toml` and the config.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
 /// How one language's files are recognized, and what renaming in them reaches.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Patterns {
     /// File extensions, without the dot.
