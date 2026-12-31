@@ -178,10 +178,9 @@ fn merges_into_used(
         .filter(|occurrence| edits_in(plan, scan, &occurrence.range).is_empty())
         // `x.hello` is a member, which a local name cannot shadow
         .filter(|occurrence| {
-            !scan
-                .source
-                .get(..occurrence.range.start)
-                .is_some_and(|before| before.ends_with('.'))
+            let before = scan.source.get(..occurrence.range.start);
+            let before = before.unwrap_or_default();
+            ![".", "->", "::"].iter().any(|dot| before.ends_with(dot))
         })
         .filter_map(|occurrence| {
             let name = scan.source.get(occurrence.range.clone())?;
@@ -314,6 +313,17 @@ mod tests {
             .map(|finding| finding.line)
             .collect();
         assert_eq!(lines, [1, 3]);
+    }
+    #[test]
+    fn members_named_like_the_new_name_are_not_merged_into() {
+        let cases = [
+            ("a.c", "int f(int bla) { return p->hello + bla; }\n"),
+            ("a.rs", "fn f(bla: u8) { Other::hello(bla); }\n"),
+        ];
+        for case in cases {
+            let (_dir, project, _, plan) = plan_for(&[case], r#"["parameter"]"#, "[]");
+            assert_eq!(merges(&project, &plan, Untouched::Included).len(), 0);
+        }
     }
     #[test]
     fn collision_with_disabled_kind_target() {

@@ -642,6 +642,7 @@ dependencies = [
  "scan",
  "serde",
  "tempfile",
+ "thiserror",
  "words",
 ]
 

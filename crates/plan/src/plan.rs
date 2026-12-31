@@ -124,6 +124,7 @@ fn definitions(project: &Project) -> Table<'_> {
                 | Capture::Class
                 | Capture::Text(_)
                 | Capture::Import
+                | Capture::Module
                 | Capture::Include
                 | Capture::Skip => None,
             })
@@ -366,18 +367,23 @@ fn plan_path_reference(
     shared: &Shared<'_>,
 ) {
     let relative = snippet.starts_with("./") || snippet.starts_with("../");
+    let escaped = snippet.contains("%20");
+    let path = snippet.replace("%20", " ");
     // `#include "x.h"` is relative to the including file even without `./`
-    let specifier = if relative {
-        snippet.to_owned()
-    } else {
-        format!("./{snippet}")
-    };
+    let specifier = if relative { path } else { format!("./{path}") };
     let rewritten = paths::rewrite_specifier(
         &scan.relative_path,
         &specifier,
         shared.files,
         shared.folders,
     )
+    .map(|rewritten_path| {
+        if escaped {
+            rewritten_path.replace(' ', "%20")
+        } else {
+            rewritten_path
+        }
+    })
     .map(|rewritten_path| {
         if relative {
             rewritten_path

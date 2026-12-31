@@ -168,13 +168,21 @@ pub fn kinds(language: Language) -> BTreeSet<Kind> {
             Role::Record(Capture::Def(kind) | Capture::Text(kind), _) => Some(kind),
             // class tokens rename stylesheet selectors
             Role::Record(Capture::Class, _) => Some(Kind::Selector),
-            Role::Record(Capture::Name | Capture::Import | Capture::Include | Capture::Skip, _)
+            Role::Record(
+                Capture::Name
+                | Capture::Import
+                | Capture::Module
+                | Capture::Include
+                | Capture::Skip,
+                _,
+            )
             | Role::Inject(_)
             | Role::InjectContent
             | Role::InjectLanguage
             | Role::External
             | Role::ExternalFrom
             | Role::Imported(_)
+            | Role::Module
             | Role::Helper => None,
         })
         .collect()
@@ -197,6 +205,7 @@ pub fn injects(language: Language) -> BTreeSet<&'static str> {
             | Role::External
             | Role::ExternalFrom
             | Role::Imported(_)
+            | Role::Module
             | Role::Helper => None,
         })
         .collect()

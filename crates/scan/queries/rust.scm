@@ -19,13 +19,11 @@
 (scoped_use_list path: [(identifier) @import (scoped_identifier name: (identifier) @import)] (#match? @import "^[a-z_]"))
 (use_wildcard [(identifier) @import (scoped_identifier name: (identifier) @import)] (#match? @import "^[a-z_]"))
 (mod_item name: (identifier) @import)
-; the last name of a `use` can be a module too
-(use_declaration argument: [
-  (scoped_identifier path: (_) @external.from name: (identifier) @import.module)
-  (use_as_clause path: (scoped_identifier path: (_) @external.from name: (identifier) @import.module))])
-(scoped_use_list path: (_) @external.from list: (use_list [
-  (identifier) @import.module
-  (use_as_clause path: (identifier) @import.module)]))
+(mod_item name: (identifier) @module)
+; a name in a `use` can be a module too
+(use_declaration argument: (scoped_identifier name: (identifier) @import.module))
+(use_as_clause path: [(identifier) @import.module (scoped_identifier name: (identifier) @import.module)])
+(use_list [(identifier) @import.module (scoped_identifier name: (identifier) @import.module)])
 [(identifier) (type_identifier) (field_identifier) (shorthand_field_identifier)] @name
 (string_content) @text.string
 (line_comment) @text.comment

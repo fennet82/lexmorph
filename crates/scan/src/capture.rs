@@ -2,8 +2,9 @@
 use crate::language::Language;
 use crate::{Capture, Problem};
 use config::Kind;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
+use std::path::PathBuf;
 use streaming_iterator::StreamingIterator;
 
 /// What a query capture name tells the collector to do; parsed once per query.
@@ -25,6 +26,8 @@ pub enum Role {
     External,
     /// `@external.name`, `@import.module`, `@import.bound`: see [`Origin`].
     Imported(Origin),
+    /// `@module`: a module this file declares.
+    Module,
     /// `@external.from`: the module such a name is imported from.
     ExternalFrom,
     /// `@_helper`: used only by predicates.
@@ -49,6 +52,8 @@ pub struct Imported {
     pub range: Range<usize>,
     /// The module it is imported from.
     pub module: String,
+    /// The inline Rust modules around the import.
+    pub inside: PathBuf,
     /// When to leave it alone.
     pub origin: Origin,
 }
@@ -70,7 +75,9 @@ pub enum Cut {
     Crate,
     /// `@names.format`: each inline argument of a format string (`{count}`, `{count:?}`).
     Format,
-    /// `@include.links`: each link to a file in Markdown text; URLs are skipped.
+    /// `@include.link`: where a Markdown link goes; its `#anchor` is text.
+    Link,
+    /// `@include.links`: each link in Markdown text; URLs and addresses are skipped.
     Links,
 }
 
@@ -102,9 +109,11 @@ pub fn role(name: &str) -> Option<Role> {
             "import.crate" => (Capture::Import, Cut::Crate),
             "import" => (Capture::Import, cut),
             "include" => (Capture::Include, cut),
+            "include.link" => (Capture::Include, Cut::Link),
             "include.links" => (Capture::Include, Cut::Links),
             "skip" => (Capture::Skip, cut),
             "external.name" => return Some(Role::Imported(Origin::Library)),
+            "module" => return Some(Role::Module),
             "import.module" => return Some(Role::Imported(Origin::Module)),
             "import.bound" => return Some(Role::Imported(Origin::Bound)),
             "external" => return Some(Role::External),
@@ -124,7 +133,7 @@ pub const fn priority(capture: Capture) -> u8 {
     match capture {
         Capture::Skip => 4,
         Capture::Def(_) => 3,
-        Capture::Import | Capture::Include => 2,
+        Capture::Import | Capture::Module | Capture::Include => 2,
         Capture::Name | Capture::Class => 1,
         Capture::Text(_) => 0,
     }
@@ -144,7 +153,7 @@ pub struct Collector<'a> {
     /// The config: which language an embedded region names, and how deep regions nest.
     pub config: &'a config::Config,
     /// The project's own Rust crates, as code names them.
-    pub crates: &'a HashSet<String>,
+    pub crates: &'a crate::modules::Crates,
     /// The winning capture for each range so far.
     pub best: Best,
     /// Embedded regions skipped for syntax errors: (offset, language name).
@@ -153,6 +162,8 @@ pub struct Collector<'a> {
     pub externals: std::collections::BTreeMap<String, String>,
     /// Names in imports that may have to be left alone.
     pub imported: Vec<Imported>,
+    /// Rust modules `mod` items declare, as paths from the file.
+    pub modules: Vec<PathBuf>,
 }
 
 impl std::fmt::Debug for Collector<'_> {
@@ -193,10 +204,11 @@ impl Collector<'_> {
     /// Whether the Rust path at `range` starts at a crate of the project or a module of this file.
     fn is_own_crate(&self, range: Range<usize>) -> bool {
         let path = self.source.get(range).unwrap_or_default();
+        let path = path.trim_prefix("::");
         let root = path.split([':', ' ']).next().unwrap_or_default();
         // ponytail: modules are found by text; `use` paths rooted in a glob import stay imports
         matches!(root, "crate" | "self" | "super")
-            || self.crates.contains(root)
+            || self.crates.contains_key(root)
             || self.source.split("mod ").skip(1).any(|rest| {
                 rest.strip_prefix(root)
                     .is_some_and(|rest| rest.starts_with([';', ' ', '{']))
@@ -208,17 +220,21 @@ impl Collector<'_> {
         if !self.has_word(range.clone()) || cut == Cut::Crate && self.is_own_crate(range.clone()) {
             return;
         }
-        if cut == Cut::Links {
-            for (link, link_capture) in crate::links::find(self.source, range) {
-                self.record_token(link, link_capture, pattern);
-            }
-            return;
-        }
         let tokens = match cut {
             Cut::Classes => class_tokens(self.source, range),
             Cut::Names => identifier_tokens(self.source, range),
             Cut::Format => format_arguments(self.source, range),
-            Cut::Links => Vec::new(),
+            Cut::Link | Cut::Links => {
+                let links = if cut == Cut::Link {
+                    crate::links::destination(self.source, range)
+                } else {
+                    crate::links::find(self.source, range)
+                };
+                for (link, link_capture) in links {
+                    self.record_token(link, link_capture, pattern);
+                }
+                return;
+            }
             Cut::Whole | Cut::Value | Cut::Trim | Cut::Crate => {
                 let token = cut_range(self.source, range, capture, cut);
                 return self.record_token(token, capture, pattern);
@@ -255,18 +271,30 @@ impl Collector<'_> {
             }
             Role::External => {
                 let name = self.source.get(range)?;
-                self.externals
-                    .insert(name.to_owned(), import_source(self.source, matched, roles));
+                self.externals.insert(
+                    name.to_owned(),
+                    import_source(self.source, matched, roles).unwrap_or_default(),
+                );
                 None
             }
             Role::Imported(origin) => {
                 if self.has_word(range.clone()) {
-                    let module = import_source(self.source, matched, roles);
+                    let node = node_capture.node;
                     self.imported.push(Imported {
                         range,
-                        module,
+                        // a Rust `use` has its path around the name instead
+                        module: import_source(self.source, matched, roles)
+                            .unwrap_or_else(|| use_path(self.source, node)),
+                        inside: inline_modules(self.source, node),
                         origin,
                     });
+                }
+                None
+            }
+            Role::Module => {
+                if self.has_word(range) {
+                    self.modules
+                        .push(inline_modules(self.source, node_capture.node));
                 }
                 None
             }
@@ -410,35 +438,17 @@ fn identifier_tokens(source: &str, range: Range<usize>) -> Vec<Range<usize>> {
     })
 }
 
-/// Rust's formatting macros, with how many arguments come before the format string.
-const FORMAT_MACROS: &[(&str, usize)] = &[
-    ("print", 0),
-    ("println", 0),
-    ("eprint", 0),
-    ("eprintln", 0),
-    ("format", 0),
-    ("format_args", 0),
-    ("panic", 0),
-    ("todo", 0),
-    ("unimplemented", 0),
-    ("unreachable", 0),
-    ("trace", 0),
-    ("debug", 0),
-    ("info", 0),
-    ("warn", 0),
-    ("error", 0),
-    ("anyhow", 0),
-    ("bail", 0),
-    ("write", 1),
-    ("writeln", 1),
-    ("assert", 1),
-    ("debug_assert", 1),
-    ("ensure", 1),
-    ("assert_eq", 2),
-    ("assert_ne", 2),
-    ("debug_assert_eq", 2),
-    ("debug_assert_ne", 2),
-];
+/// How many arguments come before the format string of the Rust macro `name`, if it takes one.
+fn format_position(name: &str) -> Option<usize> {
+    match name {
+        "print" | "println" | "eprint" | "eprintln" | "format" | "format_args" | "panic"
+        | "todo" | "unimplemented" | "unreachable" | "trace" | "debug" | "info" | "warn"
+        | "error" | "anyhow" | "bail" => Some(0),
+        "write" | "writeln" | "assert" | "debug_assert" | "ensure" => Some(1),
+        "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => Some(2),
+        _ => None,
+    }
+}
 
 /// Whether the Rust string `content` is where its macro takes the format string.
 fn is_format_string(source: &str, content: tree_sitter::Node<'_>) -> bool {
@@ -446,20 +456,16 @@ fn is_format_string(source: &str, content: tree_sitter::Node<'_>) -> bool {
         let literal = content.parent()?;
         let arguments = literal.parent()?;
         let name = arguments.parent()?.child_by_field_name("macro")?;
-        let name = source.get(name.byte_range())?.rsplit("::").next()?;
-        let (_, position) = FORMAT_MACROS.iter().find(|(known, _)| *known == name)?;
-        let commas = |range: Range<usize>| Some(source.get(range)?.matches(',').count());
-        let before = arguments.start_byte() + 1..literal.start_byte();
+        let position = format_position(source.get(name.byte_range())?.rsplit("::").next()?)?;
         // `info!(target: "x", "{bla}")`
-        let target = usize::from(source.get(before.clone())?.starts_with("target:"));
-        let mut cursor = arguments.walk();
-        // commas inside a string or a nested call separate nothing here
-        let nested: usize = arguments
-            .named_children(&mut cursor)
-            .take_while(|child| child.end_byte() <= literal.start_byte())
-            .filter_map(|child| commas(child.byte_range()))
-            .sum();
-        Some(commas(before)? == position + target + nested)
+        let inside = source.get(arguments.start_byte() + 1..)?;
+        let target = usize::from(inside.starts_with("target:"));
+        let commas = arguments
+            .children(&mut arguments.walk())
+            .take_while(|child| child.start_byte() < literal.start_byte())
+            .filter(|child| child.kind() == ",")
+            .count();
+        Some(commas == position + target)
     };
     place().unwrap_or_default()
 }
@@ -502,8 +508,40 @@ fn cut_range(source: &str, range: Range<usize>, capture: Capture, cut: Cut) -> R
                 || range.clone(),
                 |quoted| range.start + 1..range.start + 1 + quoted.len(),
             ),
-        Cut::Whole | Cut::Classes | Cut::Names | Cut::Format | Cut::Crate | Cut::Links => range,
+        Cut::Whole
+        | Cut::Classes
+        | Cut::Names
+        | Cut::Format
+        | Cut::Crate
+        | Cut::Link
+        | Cut::Links => range,
     }
+}
+
+/// The nodes around `node`, innermost first.
+fn ancestors(node: tree_sitter::Node<'_>) -> impl Iterator<Item = tree_sitter::Node<'_>> {
+    std::iter::successors(node.parent(), tree_sitter::Node::parent)
+}
+
+/// The path before `name` in its Rust `use`: `a::b` for `x` in `use a::{b::x}`.
+fn use_path(source: &str, name: tree_sitter::Node<'_>) -> String {
+    let mut segments: Vec<&str> = ancestors(name)
+        .take_while(|node| node.kind() != "use_declaration")
+        .filter(|node| matches!(node.kind(), "scoped_identifier" | "scoped_use_list"))
+        .filter_map(|node| source.get(node.child_by_field_name("path")?.byte_range()))
+        .collect();
+    segments.reverse();
+    segments.join("::")
+}
+
+/// The inline Rust modules around `node` as a path; one that is a `mod` item's name included.
+fn inline_modules(source: &str, node: tree_sitter::Node<'_>) -> PathBuf {
+    let mut names: Vec<&str> = ancestors(node)
+        .filter(|ancestor| ancestor.kind() == "mod_item")
+        .filter_map(|module| source.get(module.child_by_field_name("name")?.byte_range()))
+        .collect();
+    names.reverse();
+    names.into_iter().collect()
 }
 
 /// The module `matched`, an import, names in `@external.from`.
@@ -511,12 +549,11 @@ fn import_source(
     source: &str,
     matched: &tree_sitter::QueryMatch<'_, '_>,
     roles: &[Option<Role>],
-) -> String {
+) -> Option<String> {
     sibling(source, matched, roles, |role| {
         matches!(role, Role::ExternalFrom)
     })
-    .unwrap_or_default()
-    .to_owned()
+    .map(str::to_owned)
 }
 
 /// The text of the capture in `matched` whose role is `wanted`, if there is one.
