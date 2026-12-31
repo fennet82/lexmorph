@@ -22,24 +22,42 @@ fn beside(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(os_path)
 }
 
-/// `error` with the path it is about; the kind is kept.
-fn at(path: &Path, error: &Error) -> Error {
-    Error::new(error.kind(), format!("{}: {error}", path.display()))
+/// An I/O error with what lexmorph knows about it.
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+struct Explained {
+    /// The whole message.
+    message: String,
+    /// The original error.
+    source: Error,
+}
+
+/// `source` explained by `message`; the kind is kept.
+fn explain(message: String, source: Error) -> Error {
+    Error::new(source.kind(), Explained { message, source })
+}
+
+/// `error` with the path it is about.
+fn at(path: &Path, error: Error) -> Error {
+    explain(format!("{}: {error}", path.display()), error)
 }
 
 /// [`at`], saying what to do when `path` is a file an interrupted run left behind.
-fn taken(path: &Path, error: &Error) -> Error {
+fn taken(path: &Path, error: Error) -> Error {
     let shown = path.display().to_string();
     let advice = if error.kind() != ErrorKind::AlreadyExists {
         return at(path, error);
     } else if shown.ends_with(STAGED) {
-        "left by an interrupted run; delete it and run again"
+        "is left from an interrupted run; delete it"
     } else if shown.ends_with(ORIGINAL) {
-        "holds the original text from an interrupted run; restore or delete it, then run again"
+        "holds the original text from an interrupted run; restore or delete it"
     } else {
         return at(path, error);
     };
-    Error::new(error.kind(), format!("{shown}: {advice}"))
+    let message = format!(
+        "{shown} {advice}, then run again (there may be more: look for *{ORIGINAL} and *{STAGED})"
+    );
+    explain(message, error)
 }
 
 /// Writes the edits and renames files and folders: all of it, or nothing.
@@ -58,18 +76,19 @@ pub fn write(project: &Project, plan: &Plan) -> Result<()> {
     if let Err(error) = place(project, plan, &mut journal) {
         return Err(journal.undo(error));
     }
-    let leftovers: Vec<String> = plan
-        .edits
-        .keys()
-        .map(|path| beside(&project.root.join(path), ORIGINAL))
-        .filter(|original| fs::remove_file(original).is_err())
-        .map(|original| original.display().to_string())
-        .collect();
-    if !leftovers.is_empty() {
-        return Err(Error::other(format!(
-            "the rename is done, but the old text could not be deleted: {}",
-            leftovers.join(", ")
-        )));
+    let mut leftovers = Vec::new();
+    for path in plan.edits.keys() {
+        let original = beside(&project.root.join(path), ORIGINAL);
+        if let Err(error) = fs::remove_file(&original) {
+            leftovers.push(at(&original, error));
+        }
+    }
+    if let Some(first) = leftovers.pop() {
+        let message = format!(
+            "the rename is done, but old text could not be deleted: {first} ({} more)",
+            leftovers.len()
+        );
+        return Err(explain(message, first));
     }
     // deepest first; a dir that still holds files (out of scope or ignored) stays
     for old in plan.folders.keys().rev() {
@@ -109,7 +128,7 @@ fn place(project: &Project, plan: &Plan, journal: &mut Journal) -> Result<()> {
 
 /// Fails if the file at `path`, now set aside as `original`, is not the text that was scanned.
 fn check_unchanged(project: &Project, path: &Path, original: &Path) -> Result<()> {
-    let text = fs::read(original).map_err(|error| at(original, &error))?;
+    let text = fs::read(original).map_err(|error| at(original, error))?;
     if project
         .scan(path)
         .is_some_and(|scan| scan.source.as_bytes() == text)
@@ -140,11 +159,11 @@ impl Journal {
         let target = project.root.join(path);
         let staged = beside(&target, STAGED);
         // `create_new` never opens what is already there, so a planted symlink is not followed
-        let mut file = fs::File::create_new(&staged).map_err(|error| taken(&staged, &error))?;
+        let mut file = fs::File::create_new(&staged).map_err(|error| taken(&staged, error))?;
         self.staged.push(staged.clone());
         file.write_all(apply_edits(&scan.source, edits).as_bytes())
             .and_then(|()| file.set_permissions(fs::metadata(&target)?.permissions()))
-            .map_err(|error| at(&staged, &error))
+            .map_err(|error| at(&staged, error))
     }
 
     /// Creates `folder` and the missing folders above it.
@@ -154,7 +173,7 @@ impl Journal {
             .take_while(|ancestor| !ancestor.exists())
             .collect();
         for new in missing.into_iter().rev() {
-            fs::create_dir_all(new).map_err(|error| at(new, &error))?;
+            fs::create_dir_all(new).map_err(|error| at(new, error))?;
             self.folders.push(new.to_path_buf());
         }
         Ok(())
@@ -163,9 +182,9 @@ impl Journal {
     /// Renames `from` to `to`, refusing to replace anything already there.
     fn rename(&mut self, from: &Path, to: &Path) -> Result<()> {
         if to.symlink_metadata().is_ok() {
-            return Err(taken(to, &Error::from(ErrorKind::AlreadyExists)));
+            return Err(taken(to, Error::from(ErrorKind::AlreadyExists)));
         }
-        fs::rename(from, to).map_err(|error| at(from, &error))?;
+        fs::rename(from, to).map_err(|error| at(from, error))?;
         self.renames.push((from.to_path_buf(), to.to_path_buf()));
         Ok(())
     }
@@ -175,8 +194,13 @@ impl Journal {
         let mut stuck = Vec::new();
         for (from, to) in self.renames.iter().rev() {
             // something new at `from` was written by another program: keep both
-            if from.symlink_metadata().is_ok() || fs::rename(to, from).is_err() {
-                stuck.push(format!("{} from {}", from.display(), to.display()));
+            let restored = if from.symlink_metadata().is_ok() {
+                Err(Error::from(ErrorKind::AlreadyExists))
+            } else {
+                fs::rename(to, from)
+            };
+            if let Err(why) = restored {
+                stuck.push(format!("{} from {} ({why})", from.display(), to.display()));
             }
         }
         for staged in &self.staged {
@@ -191,7 +215,7 @@ impl Journal {
             return error;
         }
         let message = format!("{error}; could not restore {}", stuck.join(", "));
-        Error::new(error.kind(), message)
+        explain(message, error)
     }
 }
 
@@ -204,7 +228,7 @@ fn remove_if_empty(dir: &Path) -> Result<()> {
                 ErrorKind::DirectoryNotEmpty | ErrorKind::NotFound
             ) =>
         {
-            Err(at(dir, &error))
+            Err(at(dir, error))
         }
         Ok(()) | Err(_) => Ok(()),
     }
@@ -333,6 +357,7 @@ mod tests {
             fs::write(dir.path().join(format!("a.ts{suffix}")), "").unwrap();
             let error = write(&project, &plan).unwrap_err().to_string();
             assert!(error.contains(expected), "{error}");
+            assert!(error.contains("*.lexmorph-original"), "{error}");
         }
     }
 }

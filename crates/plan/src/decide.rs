@@ -56,6 +56,10 @@ pub fn decide(
             let message = format!("import \"{name}\" contains \"{word}\"; imports are not renamed");
             Decision::Warn(Code::Import, message)
         }
+        Capture::Module => {
+            let message = format!("this file imports a module named \"{name}\"; not renamed");
+            Decision::Warn(Code::Import, message)
+        }
         Capture::Def(_) | Capture::Name | Capture::Class => {
             // ponytail: name-level decision, no scopes; same name = same decision project-wide
             let kinds = table

@@ -93,23 +93,14 @@ fn explain<'a>(file: &Path, root: &Path, config: &'a Config) -> Explained<'a> {
 
 /// `file` as a path below `root`, however it is written; as given if it is not below it.
 fn relative_to(root: &Path, file: &Path) -> PathBuf {
-    let resolve = |path: &Path| {
-        let parent = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty());
+    let below = |path: &Path| {
         // the folder is resolved, not the file: a symlink is explained as itself
-        let folder = parent.unwrap_or_else(|| Path::new(".")).canonicalize();
-        Some(folder.ok()?.join(path.file_name()?))
+        let folder = Path::new(".").join(path.parent()?).canonicalize().ok()?;
+        let below = folder.strip_prefix(root.canonicalize().ok()?).ok()?;
+        Some(below.join(path.file_name()?))
     };
-    let below = |path: Option<PathBuf>| {
-        let below = path?
-            .strip_prefix(root.canonicalize().ok()?)
-            .ok()?
-            .to_owned();
-        Some(below)
-    };
-    below(resolve(&root.join(file)))
-        .or_else(|| below(resolve(file)))
+    below(&root.join(file))
+        .or_else(|| below(file))
         .unwrap_or_else(|| {
             file.strip_prefix(root)
                 .unwrap_or(file)

@@ -5,6 +5,7 @@
 pub mod capture;
 pub mod language;
 pub mod links;
+pub mod modules;
 pub mod walk;
 
 use capture::{Imported, Origin};
@@ -24,6 +25,8 @@ pub enum Capture {
     Text(Kind),
     /// A module import; flagged, never renamed.
     Import,
+    /// A name in a file that imports a module of that name; flagged, never renamed.
+    Module,
     /// A relative file reference; rewritten when its target moves.
     Include,
     /// A CSS class or id used in markup; resolves only against selectors.
@@ -73,6 +76,8 @@ pub struct File {
     pub externals: std::collections::BTreeMap<String, String>,
     /// Names in imports that may have to be left alone.
     imported: Vec<Imported>,
+    /// Rust modules its `mod` items declare, as paths below its own module.
+    modules: Vec<PathBuf>,
     /// Byte offsets of line starts, computed on first use.
     lines: std::sync::OnceLock<Vec<usize>>,
 }
@@ -143,7 +148,7 @@ fn scan_file(
     relative_path: &Path,
     rule: usize,
     words: &[String],
-    crates: &HashSet<String>,
+    crates: &modules::Crates,
     config: &Config,
 ) -> File {
     let mut scanned = File {
@@ -155,6 +160,7 @@ fn scan_file(
         skipped: Vec::new(),
         externals: std::collections::BTreeMap::new(),
         imported: Vec::new(),
+        modules: Vec::new(),
         lines: std::sync::OnceLock::default(),
     };
     let Some(language) = language::Language::from_path(&config.languages, relative_path) else {
@@ -187,6 +193,7 @@ fn scan_file(
         skipped: Vec::new(),
         externals: std::collections::BTreeMap::new(),
         imported: Vec::new(),
+        modules: Vec::new(),
     };
     if let Err(problem) = collector.collect(language, None, 0) {
         scanned.problem = Some(problem);
@@ -196,6 +203,7 @@ fn scan_file(
     scanned.skipped = skipped;
     scanned.externals = collector.externals;
     scanned.imported = collector.imported;
+    scanned.modules = collector.modules;
     let mut occurrences: Vec<Occurrence> = best
         .into_iter()
         .map(|(range, (capture, _))| Occurrence { range, capture })
@@ -258,22 +266,25 @@ pub fn project(root: &Path, config: &Config) -> Project {
             scan_file(parser, root, relative_path, rule, &words, &crates, config)
         })
         .collect();
-    let modules = project_modules(root, &files);
-    let submodules = submodules(&files);
+    let project_names = project_modules(root, &files);
+    let is_project = |module: &str| is_project_module(module, &project_names);
+    let modules = modules::Modules::new(&files, &scans, &crates);
+    let left: Vec<Vec<Imported>> = scans
+        .iter()
+        .map(|scan| {
+            let imported = scan.imported.iter();
+            imported
+                .filter(|imported| modules::is_left(scan, imported, &modules, is_project))
+                .cloned()
+                .collect()
+        })
+        .collect();
     let mut scans = scans;
-    for scan in &mut scans {
-        for imported in std::mem::take(&mut scan.imported) {
-            let is_import = if imported.origin == Origin::Library {
-                !is_project_module(&imported.module, &modules)
-            } else {
-                is_submodule(&imported, &scan.source, &submodules, &crates)
-            };
-            if is_import {
-                leave_import(scan, &imported);
-            }
+    for (scan, left) in scans.iter_mut().zip(left) {
+        for imported in &left {
+            leave_import(scan, imported);
         }
-        scan.externals
-            .retain(|_, module| !is_project_module(module, &modules));
+        scan.externals.retain(|_, module| !is_project(module));
     }
     let index = scans
         .iter()
@@ -289,64 +300,23 @@ pub fn project(root: &Path, config: &Config) -> Project {
 }
 
 /// The names every `Cargo.toml` in the project declares, as Rust code writes them.
-fn own_crates(root: &Path, files: &[(PathBuf, Option<usize>)]) -> HashSet<String> {
+fn own_crates(root: &Path, files: &[(PathBuf, Option<usize>)]) -> modules::Crates {
     files
         .iter()
         .filter(|(relative_path, _)| relative_path.ends_with("Cargo.toml"))
         // an unreadable manifest only means its crate's imports are flagged, not renamed
-        .filter_map(|(relative_path, _)| std::fs::read_to_string(root.join(relative_path)).ok())
-        .flat_map(|manifest| {
+        .filter_map(|(path, _)| Some((path, std::fs::read_to_string(root.join(path)).ok()?)))
+        .flat_map(|(path, manifest)| {
             manifest
                 .lines()
                 .filter_map(|line| line.strip_prefix("name")?.trim_start().strip_prefix('='))
-                .map(|name| name.trim().trim_matches('"').replace('-', "_"))
+                .map(|name| {
+                    let name = name.trim().trim_matches('"').replace('-', "_");
+                    (name, path.with_file_name("src"))
+                })
                 .collect::<Vec<_>>()
         })
         .collect()
-}
-
-/// Python and Rust modules, as (parent folder, name): what `from parent import name` can mean.
-fn submodules(files: &[(PathBuf, Option<usize>)]) -> HashSet<(&str, &str)> {
-    /// The file or folder name of `path`, without an extension.
-    fn name(path: &Path) -> Option<&str> {
-        path.file_stem()?.to_str()
-    }
-    files
-        .iter()
-        .filter(|(path, _)| {
-            path.extension()
-                .is_some_and(|extension| extension == "py" || extension == "rs")
-        })
-        .flat_map(|(path, _)| path.ancestors())
-        .filter_map(|path| {
-            Some((
-                path.parent().and_then(name).unwrap_or_default(),
-                name(path)?,
-            ))
-        })
-        .collect()
-}
-
-/// Whether `imported` names one of the project's `submodules`.
-fn is_submodule(
-    imported: &Imported,
-    source: &str,
-    submodules: &HashSet<(&str, &str)>,
-    crates: &HashSet<String>,
-) -> bool {
-    let name = source.get(imported.range.clone()).unwrap_or_default();
-    let parent = imported
-        .module
-        .rsplit(['.', ':'])
-        .next()
-        .unwrap_or_default();
-    // these say nothing about the folder's name
-    let anywhere = matches!(parent, "" | "crate" | "self" | "super") || crates.contains(parent);
-    if anywhere {
-        submodules.iter().any(|(_, module)| *module == name)
-    } else {
-        submodules.contains(&(parent, name))
-    }
 }
 
 /// Marks `imported` as an import, never renamed; for a bound name, its uses in the file too.
@@ -354,6 +324,7 @@ fn leave_import(scan: &mut File, imported: &Imported) {
     let File {
         source,
         occurrences,
+        imported: others,
         ..
     } = scan;
     let name = source.get(imported.range.clone());
@@ -364,9 +335,13 @@ fn leave_import(scan: &mut File, imported: &Imported) {
             // `self.bla` is another name
             && !source
                 .get(..occurrence.range.start)
-                .is_some_and(|before| before.ends_with('.'));
-        if occurrence.range == imported.range || is_use {
+                .is_some_and(|before| before.ends_with('.'))
+            // another import says itself what its name is
+            && !others.iter().any(|other| other.range == occurrence.range);
+        if occurrence.range == imported.range {
             occurrence.capture = Capture::Import;
+        } else if is_use {
+            occurrence.capture = Capture::Module;
         }
     }
 }

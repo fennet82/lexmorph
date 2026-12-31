@@ -284,7 +284,7 @@ fn rust_inline_format_arguments_follow_the_variable() {
 
 #[test]
 fn rust_use_of_another_crate_in_the_workspace_is_renamed() {
-    let main = "mod inner;\nuse my_words::bla::{Bla, make_bla};\nuse inner::BlaKind;\nuse other::BlaThing;\nfn main() {\n    let bla = make_bla();\n    my_words::bla::Bla::new(bla);\n}\n";
+    let main = "mod inner;\nuse my_words::bla::{Bla, make_bla};\nuse ::my_words::bla::Bla as Again;\nuse inner::BlaKind;\nuse other::BlaThing;\nfn main() {\n    let bla = make_bla();\n    my_words::bla::Bla::new(bla);\n}\n";
     let files = [
         ("words/Cargo.toml", "[package]\nname = \"my-words\"\n"),
         (
@@ -298,6 +298,7 @@ fn rust_use_of_another_crate_in_the_workspace_is_renamed() {
     // modules (`bla::`) are never renamed, even when a variable has the same name
     let expected = main
         .replace("{Bla, make_bla}", "{Hello, make_hello}")
+        .replace("Bla as", "Hello as")
         .replace("BlaKind", "HelloKind")
         .replace("let bla = make_bla", "let hello = make_hello")
         .replace("::Bla::new(bla)", "::Hello::new(hello)");
@@ -400,7 +401,7 @@ fn rust_format_arguments_are_only_read_from_format_strings() {
 fn markdown_links_follow_files_and_urls_stay() {
     let source = "# bla\n\n[bla](./bla.md) [bla](docs/bla.md#bla) [bla](#bla) [bla](https://bla.io/bla) <https://bla.io> https://bla.io/bla. ![bla](missing-bla.png)\n\n[bla]: ./bla.md\n";
     let files = [("a.md", source), ("bla.md", ""), ("docs/bla.md", "")];
-    let moved = "# hello\n\n[hello](./hello.md) [hello](docs/hello.md#bla) [hello](#hello) [hello](https://bla.io/bla) <https://bla.io> https://bla.io/bla. ![hello](missing-bla.png)\n\n[hello]: ./hello.md\n";
+    let moved = "# hello\n\n[hello](./hello.md) [hello](docs/hello.md#hello) [hello](#hello) [hello](https://bla.io/bla) <https://bla.io> https://bla.io/bla. ![hello](missing-bla.png)\n\n[hello]: ./hello.md\n";
     let (_dir, project, _, plan) = plan_for(&files, r#"["text", "file"]"#, "[]");
     assert_eq!(out(&project, &plan, "a.md"), moved);
     let (_dir, project, _, plan) = plan_for(&files, r#"["text"]"#, "[]");
@@ -408,4 +409,71 @@ fn markdown_links_follow_files_and_urls_stay() {
         .replace("./hello.md", "./bla.md")
         .replace("docs/hello.md", "docs/bla.md");
     assert_eq!(out(&project, &plan, "a.md"), kept);
+}
+
+#[test]
+fn a_function_named_like_a_file_follows_its_imports() {
+    let layouts: [&[(&str, &str)]; 2] = [
+        &[
+            ("src/lib.rs", "mod bla;\npub use bla::*;\n"),
+            (
+                "src/bla.rs",
+                "pub fn bla() {}\nmod tests {\n    use super::bla;\n    fn works() { bla() }\n}\n",
+            ),
+        ],
+        &[
+            (
+                "src/lib.rs",
+                "pub mod api;\npub fn bla() {}\nmod tests { use super::bla; }\n",
+            ),
+            ("src/api.rs", "use crate::bla;\npub fn go() { bla() }\n"),
+            ("tests/bla.rs", "fn any() {}\n"),
+        ],
+    ];
+    for files in layouts {
+        let (_dir, project, _, plan) = plan_for(files, r#"["function"]"#, "[]");
+        for (file, source) in files {
+            let expected = source
+                .replace("bla", "hello")
+                .replace("mod hello", "mod bla")
+                .replace("use hello::", "use bla::");
+            assert_eq!(out(&project, &plan, file), expected, "{file}");
+        }
+    }
+}
+
+#[test]
+fn a_nested_or_inline_module_keeps_its_name_in_a_use() {
+    let main = "use core_lib::{sub::bla as nested, sub::other, sub::{bla as again}};\nuse core_lib::inline::bla as inner;\nmod tests {\n    use super::own::bla;\n}\nmod own {\n    pub mod bla {}\n}\nfn main() { let bla = 1; }\n";
+    let files = [
+        ("core/Cargo.toml", "[package]\nname = \"core-lib\"\n"),
+        (
+            "core/src/lib.rs",
+            "pub mod sub;\npub mod inline { pub mod bla {} }\n",
+        ),
+        ("core/src/sub/mod.rs", "pub mod bla;\npub mod other;\n"),
+        ("core/src/sub/bla.rs", ""),
+        ("app/src/main.rs", main),
+    ];
+    let (_dir, project, _, plan) = plan_for(&files, r#"["variable"]"#, "[]");
+    let expected = main.replace("let bla", "let hello");
+    assert_eq!(out(&project, &plan, "app/src/main.rs"), expected);
+}
+
+#[test]
+fn an_imported_module_does_not_hold_back_other_imports() {
+    let main = "from app import bla\nfrom app.bla import bla as run\nprint(bla.X, run())\n";
+    let files = [("app/bla.py", "def bla(): pass\n"), ("main.py", main)];
+    let (_dir, project, _, plan) = plan_for(&files, r#"["function"]"#, "[]");
+    let expected = main.replace("import bla as", "import hello as");
+    assert_eq!(out(&project, &plan, "main.py"), expected);
+}
+
+#[test]
+fn markdown_addresses_stay_and_escaped_links_follow() {
+    let source = "bla [m](mailto:bla@x.io) <bla@bla.io> www.bla.io. [a](my%20bla.md#bla) [b](<my bla.md> \"bla\") bla@1.2\n\n[c]: <my bla.md#bla>\n";
+    let expected = "hello [m](mailto:bla@x.io) <bla@bla.io> www.bla.io. [a](my%20hello.md#hello) [b](<my hello.md> \"hello\") hello@1.2\n\n[c]: <my hello.md#hello>\n";
+    let files = [("a.md", source), ("my bla.md", "")];
+    let (_dir, project, _, plan) = plan_for(&files, r#"["text", "file"]"#, "[]");
+    assert_eq!(out(&project, &plan, "a.md"), expected);
 }
