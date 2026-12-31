@@ -27,6 +27,9 @@ exclude = [
     "**/*.map",
     "**/node_modules",
     "**/vendor",
+    # what an interrupted `--write` leaves behind
+    "**/*.lexmorph-staged",
+    "**/*.lexmorph-original",
 ]
 
 # How each language's files are recognized: by exact file name, then file-name prefix, then

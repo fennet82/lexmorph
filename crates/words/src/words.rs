@@ -158,15 +158,22 @@ pub fn token(text: &str, range: Range<usize>) -> Range<usize> {
 
 /// The replacement words `to`, cased and joined like the token around `range`.
 fn render(text: &str, range: Range<usize>, case: Case, to: &[String]) -> String {
+    let matched = text.get(range.clone()).unwrap_or_default();
     let identifier = text.get(token(text, range)).unwrap_or_default();
-    // keep the token's separator; SCREAMING words without one get `_`
-    let separator = if identifier.contains('-') && !identifier.contains('_') {
+    // keep the match's own separator; SCREAMING words without one get `_`
+    let separator = if matched.contains(' ') {
+        " "
+    } else if identifier.contains('-') && !identifier.contains('_') {
         "-"
     } else if identifier.contains('_') || case == Case::Upper {
         "_"
     } else {
         ""
     };
+    // prose starts a sentence (`User id`) or a heading (`User Id`)
+    let sentence = matched
+        .rsplit_once(' ')
+        .is_some_and(|(_, last)| last.starts_with(|first: char| first.is_ascii_lowercase()));
     let title = |word: &str| {
         let mut chars = word.chars();
         chars
@@ -179,79 +186,151 @@ fn render(text: &str, range: Range<usize>, case: Case, to: &[String]) -> String 
             Case::Upper => word.to_ascii_uppercase(),
             // camelCase: the first word stays lower, later ones are capitalized
             Case::Lower if index == 0 || !separator.is_empty() => word.clone(),
+            Case::Title if index > 0 && sentence => word.clone(),
             Case::Title | Case::Lower => title(word),
         })
         .collect::<Vec<_>>()
         .join(separator)
 }
 
+/// Whether `identifier` has several letters, all uppercase (`S3_MAX`).
+fn is_screaming(identifier: &str) -> bool {
+    let mut letters = identifier.bytes().filter(u8::is_ascii_alphabetic);
+    letters.clone().count() > 1 && letters.all(|letter| letter.is_ascii_uppercase())
+}
+
 /// A rename cased like `case_source`, or a mixed-case report.
 fn kind_for(text: &str, range: Range<usize>, case_source: &str, to: &[String]) -> HitKind {
-    case_of(case_source).map_or(HitKind::MixedCase, |case| {
+    let one_letter = case_source.bytes().filter(u8::is_ascii_alphabetic).count() == 1;
+    let case = match case_of(case_source) {
+        // the `S` of `S3_MAX` says nothing on its own; the rest of the identifier does
+        Some(Case::Title)
+            if one_letter
+                && is_screaming(text.get(token(text, range.clone())).unwrap_or_default()) =>
+        {
+            Some(Case::Upper)
+        }
+        case => case,
+    };
+    case.map_or(HitKind::MixedCase, |case| {
         HitKind::Rename(render(text, range, case, to))
     })
 }
 
-/// Every match of `pairs` in `text`, case-preserving, honoring `mode`.
+/// Every match of `pairs` in `text`, case-preserving, honoring `mode`; the longest pair wins.
 #[must_use]
 pub fn find(text: &str, pairs: &[Pair], mode: Mode) -> Vec<Hit> {
     let lower = text.to_ascii_lowercase();
-    let mut hits = segment_hits(text, &lower, pairs);
-    for pair in pairs {
-        substring_hits(text, &lower, pair, mode, &mut hits);
+    let mut hits = segment_hits(text, &lower, pairs, mode);
+    let mut longest_first: Vec<(String, &Pair)> = pairs
+        .iter()
+        .map(|pair| (pair.from.concat(), pair))
+        .collect();
+    longest_first.sort_by_key(|(needle, _)| std::cmp::Reverse(needle.len()));
+    for (needle, pair) in longest_first {
+        substring_hits(text, &lower, &needle, pair, mode, &mut hits);
     }
     hits.sort_by_key(|hit| hit.range.start);
     hits
 }
 
 /// Matches made of whole segments (`bla` in `getBlaCount`), left to right, longest pair first.
-fn segment_hits(text: &str, lower: &str, pairs: &[Pair]) -> Vec<Hit> {
+fn segment_hits(text: &str, lower: &str, pairs: &[Pair], mode: Mode) -> Vec<Hit> {
     let segments = segments(text);
     let mut hits = Vec::new();
     let mut index = 0;
     while index < segments.len() {
-        let found = pairs.iter().find_map(|pair| {
-            window_at(&segments, lower, index, pair).map(|(range, count)| (range, count, pair))
-        });
-        let Some((range, count, pair)) = found else {
+        let found = pairs
+            .iter()
+            .filter_map(|pair| Some((window_at(&segments, lower, index, pair)?, pair)))
+            .max_by_key(|(window, _)| window.range.len());
+        let Some((window, pair)) = found else {
             index += 1;
             continue;
         };
-        let lead = text
-            .get(segments.get(index).cloned().unwrap_or_default())
-            .unwrap_or_default();
-        let kind = kind_for(text, range.clone(), lead, &pair.to);
+        let range = window.range;
+        let lead = text.get(window.lead).unwrap_or_default();
+        let kind = if mode == Mode::Segment && inside_word(text, &range) {
+            HitKind::Possible
+        } else {
+            kind_for(text, range.clone(), lead, &pair.to)
+        };
         hits.push(Hit { range, kind });
-        index += count;
+        index += window.segments;
     }
     hits
 }
 
-/// The text range and segment count of `pair.from` if the segments at `index` spell it.
-fn window_at(
-    segments: &[Range<usize>],
-    lower: &str,
-    index: usize,
-    pair: &Pair,
-) -> Option<(Range<usize>, usize)> {
-    let window = segments.get(index..index + pair.from.len())?;
-    let same =
-        |(range, word): (&Range<usize>, &String)| lower.get(range.clone()) == Some(word.as_str());
-    let (first, last) = (window.first()?, window.last()?);
-    window
-        .iter()
-        .zip(&pair.from)
-        .all(same)
-        .then_some((first.start..last.end, window.len()))
+/// Whether an accented letter continues the word on either side (`cole` in `école`).
+///
+/// [`segments`] sees ASCII only. Scripts without case (`修改bla`) do not join words.
+fn inside_word(text: &str, range: &Range<usize>) -> bool {
+    let matched = text.get(range.clone()).unwrap_or_default();
+    let before = text.get(..range.start).and_then(|head| head.chars().last());
+    let after = text.get(range.end..).and_then(|tail| tail.chars().next());
+    let starts_lower = matched.starts_with(|first: char| first.is_ascii_lowercase());
+    let joins_before = before.is_some_and(|letter| {
+        !letter.is_ascii() && (letter.is_uppercase() || letter.is_lowercase() && starts_lower)
+    });
+    joins_before || after.is_some_and(|letter| !letter.is_ascii() && letter.is_lowercase())
 }
 
-/// Adds matches of `pair` inside a segment (`bla` in `blah`) that no earlier hit covers.
-fn substring_hits(text: &str, lower: &str, pair: &Pair, mode: Mode, hits: &mut Vec<Hit>) {
-    let needle = pair.from.concat();
+/// A dictionary term found at some segment.
+struct Window {
+    /// The text it covers.
+    range: Range<usize>,
+    /// Its first word, whose casing the replacement takes.
+    lead: Range<usize>,
+    /// How many segments it covers.
+    segments: usize,
+}
+
+/// `pair.from` if the segments at `index` spell it, its words apart by nothing, `_`, `-` or a space.
+fn window_at(segments: &[Range<usize>], lower: &str, index: usize, pair: &Pair) -> Option<Window> {
+    let mut lead: Option<Range<usize>> = None;
+    let mut end = 0;
+    let mut count = 0;
+    for word in &pair.from {
+        let start = segments.get(index + count)?.start;
+        count += letter_digit_runs(word);
+        let range = start..segments.get(index + count - 1)?.end;
+        let gap = lead.as_ref().map_or(Some(""), |_| lower.get(end..start));
+        if lower.get(range.clone()) != Some(word) || !matches!(gap, Some("" | "_" | "-" | " ")) {
+            return None;
+        }
+        end = range.end;
+        lead.get_or_insert(range);
+    }
+    let lead = lead?;
+    Some(Window {
+        range: lead.start..end,
+        lead,
+        segments: count,
+    })
+}
+
+/// How many segments a dictionary word spans: `s3` is a letter run and a digit run.
+fn letter_digit_runs(word: &str) -> usize {
+    let bytes = word.as_bytes();
+    let changes = bytes.windows(2).filter(
+        |pair| matches!(pair, [left, right] if left.is_ascii_digit() != right.is_ascii_digit()),
+    );
+    1 + changes.count()
+}
+
+/// Adds matches of `needle` inside a segment (`bla` in `blah`) that no earlier hit covers.
+fn substring_hits(
+    text: &str,
+    lower: &str,
+    needle: &str,
+    pair: &Pair,
+    mode: Mode,
+    hits: &mut Vec<Hit>,
+) {
     if needle.is_empty() {
         return;
     }
-    for (at, _) in lower.match_indices(&needle) {
+    for (at, _) in lower.match_indices(needle) {
         let range = at..at + needle.len();
         let covered = hits
             .iter()
@@ -368,6 +447,70 @@ mod tests {
             rename("user_profile", "user profile", "account", Segment),
             "account"
         );
+    }
+    #[test]
+    fn a_term_never_matches_across_punctuation() {
+        let kept = [
+            "SELECT user, id FROM t",
+            "Each user. Id cards",
+            "user (id)",
+            "user\n * id",
+            "user$id",
+        ];
+        for text in kept {
+            assert_eq!(rename(text, "user id", "account key", Segment), text);
+        }
+    }
+    #[test]
+    fn a_term_in_prose_keeps_its_space() {
+        let cases = [
+            ("the user id is", "the account key is"),
+            ("User id", "Account key"),
+            ("User Id", "Account Key"),
+            ("USER ID", "ACCOUNT KEY"),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(rename(text, "user id", "account key", Segment), expected);
+            assert_eq!(rename(expected, "account key", "user id", Segment), text);
+        }
+    }
+    #[test]
+    fn the_longest_pair_wins_in_any_order() {
+        let mut pairs = [
+            Pair::new("user", "member"),
+            Pair::new("user id", "account key"),
+        ];
+        for mode in [Segment, Substring] {
+            for _ in 0..2 {
+                assert_eq!(apply("userId", &find("userId", &pairs, mode)), "accountKey");
+                assert_eq!(
+                    apply("xuserid", &find("xuserid", &pairs, Substring)),
+                    "xaccountKey"
+                );
+                pairs.reverse();
+            }
+        }
+    }
+    #[test]
+    fn words_with_digits_match_and_reverse() {
+        let cases = [
+            ("blaClient", "s3Client"),
+            ("BLA_MAX", "S3_MAX"),
+            ("getBla", "getS3"),
+            ("bla", "s3"),
+        ];
+        for (old, new) in cases {
+            assert_eq!(rename(old, "bla", "s3", Segment), new);
+            assert_eq!(rename(new, "s3", "bla", Segment), old);
+        }
+        assert_eq!(rename("blaBla", "blabla", "x", Segment), "blaBla");
+    }
+    #[test]
+    fn accented_letters_are_part_of_the_word() {
+        assert_eq!(rename("école", "cole", "x", Segment), "école");
+        assert_eq!(rename("blaé", "bla", "x", Segment), "blaé");
+        assert_eq!(rename("修改bla的", "bla", "hello", Segment), "修改hello的");
+        assert_eq!(rename("éBla", "bla", "hello", Segment), "éHello");
     }
     #[test]
     fn unicode_offsets() {
