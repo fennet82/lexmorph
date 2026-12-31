@@ -38,6 +38,25 @@ pub(crate) fn copy_fixture(language: &str, side: &str) -> tempfile::TempDir {
     dir
 }
 
+/// A project of `files` under one rule of `kinds`, renaming `from` to `to`.
+pub(crate) fn project(
+    from: &str,
+    to: &str,
+    kinds: &str,
+    files: &[(&str, &str)],
+) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let config =
+        format!("[[words]]\nfrom = \"{from}\"\nto = \"{to}\"\n[files.\"**/*\"]\nkinds = {kinds}\n");
+    fs::write(dir.path().join("lexmorph.toml"), config).unwrap();
+    for (file, text) in files {
+        let path = dir.path().join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    dir
+}
+
 pub(crate) fn lexmorph(dir: &Path, args: &[&str]) -> (i32, String) {
     let output = cargo_bin_cmd!("lexmorph")
         .args(args)

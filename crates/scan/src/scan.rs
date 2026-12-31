@@ -197,21 +197,42 @@ fn scan_file(
             std::cmp::Reverse(occurrence.range.end),
         )
     });
-    // drop partial overlaps, keeping the higher priority
+    scanned.occurrences = without_overlaps(occurrences);
+    scanned
+}
+
+/// Resolves overlaps in sorted occurrences: the higher priority wins.
+///
+/// Text around a name inside it (`"bla {bla}"`) stays, in pieces.
+fn without_overlaps(occurrences: Vec<Occurrence>) -> Vec<Occurrence> {
     let mut kept: Vec<Occurrence> = Vec::with_capacity(occurrences.len());
     for occurrence in occurrences {
-        match kept.last_mut() {
-            Some(last) if occurrence.range.start < last.range.end => {
-                if capture::priority(occurrence.capture) > capture::priority(last.capture) {
-                    *last = occurrence;
-                }
-            }
-            _ => kept.push(occurrence),
+        let Some(last) = kept
+            .last_mut()
+            .filter(|last| occurrence.range.start < last.range.end)
+        else {
+            kept.push(occurrence);
+            continue;
+        };
+        if capture::priority(occurrence.capture) <= capture::priority(last.capture) {
+            continue;
+        }
+        if !matches!(last.capture, Capture::Text(_)) {
+            *last = occurrence;
+            continue;
+        }
+        let rest = Occurrence {
+            range: occurrence.range.end..last.range.end,
+            capture: last.capture,
+        };
+        last.range.end = occurrence.range.start;
+        kept.push(occurrence);
+        if !rest.range.is_empty() {
+            kept.push(rest);
         }
     }
-    kept.retain(|occurrence| occurrence.capture != Capture::Skip);
-    scanned.occurrences = kept;
-    scanned
+    kept.retain(|occurrence| occurrence.capture != Capture::Skip && !occurrence.range.is_empty());
+    kept
 }
 
 /// Walks and scans the project under `root`, in parallel.

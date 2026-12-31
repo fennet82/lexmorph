@@ -93,6 +93,19 @@ fn specifiers() {
             "./bla.service.js",
             Some("./hello.service.js"),
         ),
+        (&dotted, "src/main.ts", "./bla.service.css", None),
+        (
+            &folder,
+            "src/main.ts",
+            "./bla/bla.ts?raw",
+            Some("./hello/hello.ts?raw"),
+        ),
+        (
+            &folder,
+            "src/main.md",
+            "./bla/bla.ts#L1",
+            Some("./hello/hello.ts#L1"),
+        ),
     ];
     for (files, from, specifier, expected) in cases {
         let rewritten = rewrite_specifier(Path::new(from), specifier, files, &folders);

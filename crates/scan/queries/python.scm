@@ -8,7 +8,7 @@
 (assignment left: (identifier) @def.variable)
 (assignment left: (attribute attribute: (identifier) @def.field))
 (import_statement) @import
-(import_from_statement) @import
+(import_from_statement module_name: (_) @import)
 (identifier) @name
 (string_content) @text.string
 (comment) @text.comment
@@ -18,3 +18,4 @@
 (import_statement name: (aliased_import name: (dotted_name) @external.from alias: (identifier) @external))
 (import_from_statement module_name: (dotted_name) @external.from name: (dotted_name . (identifier) @external))
 (import_from_statement module_name: (dotted_name) @external.from name: (aliased_import alias: (identifier) @external))
+(import_from_statement module_name: (dotted_name) @external.from name: (aliased_import name: (dotted_name . (identifier) @external)))

@@ -48,6 +48,11 @@ fn is_kept(config: &Config, path: &Path) -> bool {
         .contains(&path.to_string_lossy().replace('\\', "/"))
 }
 
+/// Whether something is at `path`, a dangling symlink included.
+fn is_taken(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
+}
+
 /// Error for a rename whose target path is taken.
 fn target_exists(path: &Path, new: &Path) -> Finding {
     let message = format!("cannot rename to \"{}\": it already exists", new.display());
@@ -114,7 +119,7 @@ fn plan_folders(
         let (folders, dir_names, scope_findings) = folder_candidates(project, config, &blocked);
         let newly_blocked: Vec<(PathBuf, PathBuf)> = folders
             .iter()
-            .filter(|&(_, new)| !folders.contains_key(new) && project.root.join(new).exists())
+            .filter(|&(_, new)| !folders.contains_key(new) && is_taken(&project.root.join(new)))
             .map(|(old, new)| (old.clone(), new.clone()))
             .collect();
         if newly_blocked.is_empty() {
@@ -201,7 +206,7 @@ fn drop_blocked(
             .filter(|&(relative_path, new)| {
                 own_renamed.contains(relative_path)
                     && !files.contains_key(new)
-                    && project.root.join(new).exists()
+                    && is_taken(&project.root.join(new))
             })
             .map(|(relative_path, _)| relative_path.clone())
             .collect();
@@ -278,38 +283,46 @@ fn renamed_component(
     files: &BTreeMap<PathBuf, PathBuf>,
     folders: &BTreeMap<PathBuf, PathBuf>,
 ) -> Option<String> {
-    let exact = folders
-        .get(current)
-        .or_else(|| files.get(current))
-        .and_then(|renamed| renamed.file_name())
-        .map(|renamed| renamed.to_string_lossy().into_owned());
-    // only the last component may leave out or swap the file's extension
-    exact.or_else(|| {
-        is_last
-            .then(|| renamed_by_stem(current, name, files))
-            .flatten()
-    })
+    let exact = |path: &Path| {
+        let renamed = folders.get(path).or_else(|| files.get(path))?.file_name()?;
+        Some(renamed.to_string_lossy().into_owned())
+    };
+    if !is_last {
+        return exact(current);
+    }
+    // only the last component may carry `?raw` or `#anchor`, or leave out the file's extension
+    let (file, suffix) = name.split_at(name.find(['?', '#']).unwrap_or(name.len()));
+    let path = current.with_file_name(file);
+    let renamed = exact(&path).or_else(|| renamed_by_stem(&path, file, files))?;
+    Some(renamed + suffix)
 }
 
+/// Extensions a TypeScript file is imported by once compiled, and its own.
+const COMPILED: [&[&str]; 2] = [&["js", "jsx", "mjs", "cjs"], &["ts", "tsx", "mts", "cts"]];
+
 /// A renamed file matched by stem: `./bla.service` → bla.service.ts, `./bla.js` → bla.ts (ESM).
+///
+/// Any other extension names a file of its own: `./bla.css` does not follow `bla.ts`.
 fn renamed_by_stem(
     current: &Path,
     name: &str,
     files: &BTreeMap<PathBuf, PathBuf>,
 ) -> Option<String> {
     let want = Path::new(name);
+    let [compiled, sources] = COMPILED;
     files
         .iter()
         .filter(|(old, _)| old.parent() == current.parent())
         .find_map(|(old, new)| {
             let (old_stem, new_stem) = (old.file_stem()?.to_str()?, new.file_stem()?.to_str()?);
             if name == old_stem {
-                Some(new_stem.to_owned())
-            } else if want.file_stem()?.to_str()? == old_stem {
-                Some(format!("{new_stem}.{}", want.extension()?.to_str()?))
-            } else {
-                None
+                return Some(new_stem.to_owned());
             }
+            let extension = want.extension()?.to_str()?;
+            let follows = want.file_stem()?.to_str()? == old_stem
+                && compiled.contains(&extension)
+                && sources.contains(&old.extension()?.to_str()?);
+            follows.then(|| format!("{new_stem}.{extension}"))
         })
 }
 

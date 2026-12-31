@@ -364,3 +364,109 @@ fn help_lists_commands() {
                 .and(predicate::str::contains("languages")),
         );
 }
+
+#[test]
+fn a_failed_move_undoes_everything() {
+    // the last name leaves no room for the suffix a file gets while it is set aside
+    let long = format!("z/bla-{}.ts", "x".repeat(245));
+    let files = [
+        ("bla-a.ts", "export const blaA = 1;\n"),
+        ("main.ts", "import { blaA } from \"./bla-a\";\n"),
+        ("bla/x.ts", "1;\n"),
+        (long.as_str(), "1;\n"),
+    ];
+    let dir = project("bla", "hello", r#"["variable", "file", "folder"]"#, &files);
+    let before = tree(dir.path());
+    let (code, out) = lexmorph(dir.path(), &["run", "--write"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("xxx.ts"), "the error names the file: {out}");
+    assert_eq!(tree(dir.path()), before);
+    assert!(!dir.path().join("hello").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_planted_symlink_is_never_written_through() {
+    let outside = tempfile::tempdir().unwrap();
+    let victim = outside.path().join("victim");
+    fs::write(&victim, "ORIGINAL").unwrap();
+    let dir = project(
+        "bla",
+        "hello",
+        r#"["variable"]"#,
+        &[("a.ts", "const bla = 1;\n")],
+    );
+    std::os::unix::fs::symlink(&victim, dir.path().join("a.ts.lexmorph-staged")).unwrap();
+    let (code, out) = lexmorph(dir.path(), &["run", "--write"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("a.ts.lexmorph-staged"), "{out}");
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "ORIGINAL");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("a.ts")).unwrap(),
+        "const bla = 1;\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn write_keeps_file_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = project("bla", "hello", r#"["variable"]"#, &[("run.sh", "bla=1\n")]);
+    let script = dir.path().join("run.sh");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o750)).unwrap();
+    assert_eq!(lexmorph(dir.path(), &["run", "--write"]).0, 0);
+    assert_eq!(fs::read_to_string(&script).unwrap(), "hello=1\n");
+    let mode = fs::metadata(&script).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o750);
+}
+
+#[test]
+fn a_path_that_is_not_a_folder_is_a_usage_error() {
+    let dir = project(
+        "bla",
+        "hello",
+        r#"["variable"]"#,
+        &[("a.ts", "const bla = 1;\n")],
+    );
+    for path in ["missing", "a.ts"] {
+        let (code, out) = lexmorph(dir.path(), &["lint", path, "-c", "lexmorph.toml"]);
+        assert_eq!(code, 2, "{out}");
+        assert!(out.contains(path), "{out}");
+    }
+}
+
+#[test]
+fn two_names_never_merge_into_one() {
+    let source = "def f(user_id, userId): return user_id - userId\n";
+    let dir = project(
+        "user id",
+        "account",
+        r#"["parameter"]"#,
+        &[("a.py", source)],
+    );
+    for args in [["run", "--write"], ["lint", "--fix"]] {
+        let (code, out) = lexmorph(dir.path(), &args);
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("collision"), "{out}");
+        assert_eq!(fs::read_to_string(dir.path().join("a.py")).unwrap(), source);
+    }
+}
+
+#[test]
+fn lint_fix_refuses_a_name_the_file_already_defines() {
+    let source = "const hello = 1; const bla = 2;\n";
+    let dir = project("bla", "hello", r#"["variable"]"#, &[("a.ts", source)]);
+    let (code, out) = lexmorph(dir.path(), &["lint", "--fix"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("collision"), "{out}");
+    assert_eq!(fs::read_to_string(dir.path().join("a.ts")).unwrap(), source);
+}
+
+#[test]
+fn severities_line_up_in_the_report() {
+    let source = "const hello = 1; const bla = 2;\nimport x from \"bla-lib\";\n";
+    let dir = project("bla", "hello", r#"["variable"]"#, &[("a.ts", source)]);
+    let (_, out) = lexmorph(dir.path(), &["run"]);
+    assert!(out.contains("error    \"hello\""), "{out}");
+    assert!(out.contains("warning  import"), "{out}");
+}
