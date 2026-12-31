@@ -43,7 +43,7 @@ pub enum Kind {
 
 impl std::fmt::Display for Kind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
+        f.pad(self.as_str())
     }
 }
 
@@ -254,6 +254,7 @@ impl Config {
             matchers,
         })
     }
+
     /// The same config with the dictionary swapped (`to` → `from`).
     #[must_use]
     pub fn reversed(&self) -> Self {
@@ -322,7 +323,9 @@ fn rules(files: toml::Table, mode: Mode) -> anyhow::Result<(Vec<Rule>, Vec<globs
         let rule: RawRule = table
             .try_into()
             .with_context(|| format!("files.{glob:?}"))?;
-        matchers.push(globset::Glob::new(&glob)?.compile_matcher());
+        let pattern =
+            globset::Glob::new(from_root(&glob)).with_context(|| format!("files.{glob:?}"))?;
+        matchers.push(pattern.compile_matcher());
         rules.push(Rule {
             kinds: rule.kinds,
             mode: rule.mode.unwrap_or(mode),
@@ -332,11 +335,21 @@ fn rules(files: toml::Table, mode: Mode) -> anyhow::Result<(Vec<Rule>, Vec<globs
     Ok((rules, matchers))
 }
 
+/// A glob as matched against root-relative paths: `./src/`, `/src` and `src` are the same.
+fn from_root(glob: &str) -> &str {
+    let glob = glob.strip_prefix("./").unwrap_or(glob);
+    let glob = glob.strip_prefix('/').unwrap_or(glob);
+    glob.strip_suffix('/').unwrap_or(glob)
+}
+
 /// The `default.toml` excludes followed by the config's own.
 fn excludes(defaults: &[String], extra: &[String]) -> anyhow::Result<globset::GlobSet> {
     let mut excludes = globset::GlobSetBuilder::new();
     for pattern in defaults.iter().chain(extra) {
-        excludes.add(globset::Glob::new(pattern).with_context(|| format!("exclude {pattern:?}"))?);
+        excludes.add(
+            globset::Glob::new(from_root(pattern))
+                .with_context(|| format!("exclude {pattern:?}"))?,
+        );
     }
     Ok(excludes.build()?)
 }
@@ -397,6 +410,23 @@ kinds = ["comment"]
             Config::parse("exclude = [\"a/[\"]\n[[words]]\nfrom = \"a\"\nto = \"b\"").unwrap_err()
         );
         assert!(error.contains("a/["), "{error}");
+    }
+    #[test]
+    fn globs_may_be_written_as_paths() {
+        for written in ["src/bla", "src/bla/", "/src/bla", "./src/bla/"] {
+            let config = Config::parse(&format!(
+                "exclude = [\"{written}\"]\n[[words]]\nfrom = \"a\"\nto = \"b\"\n[files.\"./src/*.ts\"]\nkinds = []"
+            ))
+            .unwrap();
+            assert!(config.exclude.is_match("src/bla"), "{written}");
+            assert_eq!(config.rule_for(Path::new("src/a.ts")), Some(0));
+        }
+    }
+    #[test]
+    fn a_bad_rule_glob_is_named() {
+        let text = "[[words]]\nfrom = \"a\"\nto = \"b\"\n[files.\"a/[\"]\nkinds = []";
+        let error = format!("{:#}", Config::parse(text).unwrap_err());
+        assert!(error.contains("files.\"a/[\""), "{error}");
     }
     #[test]
     fn reversed_swaps_pairs() {

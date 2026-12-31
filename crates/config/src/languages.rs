@@ -52,7 +52,9 @@ pub fn merge(defaults: &mut Languages, extra: Languages) -> anyhow::Result<()> {
             .chain(patterns.files.iter().cloned())
             .chain(patterns.prefixes.iter().map(|prefix| format!("{prefix}*")));
         for pattern in claimed {
-            if let Some(other) = owners.insert(pattern.clone(), name) {
+            if let Some(other) = owners.insert(pattern.clone(), name)
+                && other != name
+            {
                 anyhow::bail!("{pattern:?} is claimed by both {other} and {name}");
             }
         }
@@ -142,6 +144,11 @@ mod tests {
         );
         assert_eq!(
             of_path(&extended.languages, Path::new("a.ts")),
+            Some("typescript")
+        );
+        let repeated = config("[languages.typescript]\nextensions = [\"ts\"]").unwrap();
+        assert_eq!(
+            of_path(&repeated.languages, Path::new("a.ts")),
             Some("typescript")
         );
         let unknown = config("[languages.cobol]\nextensions = [\"cob\"]").unwrap_err();
