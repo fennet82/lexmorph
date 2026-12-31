@@ -380,7 +380,7 @@ Extended files may extend others.
 | `selector` | CSS classes and ids, and the matching `class` / `id` / `className` values in markup |
 | `string` | the inside of string literals: off unless you ask, since strings often go over the wire |
 | `comment` | comments |
-| `text` | prose in Markdown and HTML. In Markdown, links to files follow the files, and URLs and e-mail addresses are left alone |
+| `text` | prose in Markdown and HTML. In Markdown, links to files in the project follow the files, other links that contain the word are left with a warning, and URLs and e-mail addresses are left alone |
 | `file` | file names, and the relative imports that point at them |
 | `folder` | folder names |
 
