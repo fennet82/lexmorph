@@ -39,6 +39,7 @@ crates/                    one crate per responsibility; each lib root is named 
     src/scan.rs            File, Project, Occurrence, Capture, Problem; scan::project
     src/language.rs        LANGS table (name, grammar, query); Language wraps &'static Spec
     src/walk.rs capture.rs walking the tree; query captures and embedded regions
+    src/links.rs           links in Markdown text
     queries/*.scm          one tree-sitter query per language (§8)
   plan/                    occurrences → changes
     src/plan.rs            Plan, Edit, plan::build; tests.rs beside it
@@ -198,15 +199,19 @@ pattern adds a test that failed first.
 | `@name` | a use of a name, renamed when its definition is |
 | `@name.value` | same, for `--flag=name` (only the part after `=`) |
 | `@names` | an expression; every identifier inside is a `@name` |
-| `@names.format` | a format string; every inline argument (`{name}`, `{name:?}`) is a `@name` |
+| `@names.format` | a format string; every inline argument (`{name}`, `{name:?}`) is a `@name`, if the macro and position are known |
 | `@classes` | class/id tokens; resolve only against `selector` definitions |
 | `@text.<kind>` | comment or string text, renamed when that kind is enabled |
 | `@import` | a module import: flagged, never renamed |
 | `@import.crate` | a Rust `use`; an `@import` unless it reaches the project's own crates or modules |
 | `@include` | a relative file reference: rewritten when the file is renamed |
+| `@include.links` | Markdown text; links to files are `@include`s, URLs are `@skip`ped |
 | `@skip` | suppresses every other capture of the same range (dependency names) |
 | `@external` | a name bound by a library import; a `@name` reached through it (`np.x`) is left with a warning. TS, JS and Python so far |
-| `@external.from` | the module an `@external` name comes from; one inside the project is not external |
+| `@external.name` | a library's own name for an aliased import (`X` in `X as Y`): only this one is left |
+| `@external.from` | the module an imported name comes from; one inside the project is not external |
+| `@import.module` | an imported name that may be a module: an `@import` when the project has that file |
+| `@import.bound` | same, and so are its uses in the file |
 | `.trim` suffix | strips leading sigils (`@ivar`, `:symbol`) |
 | `@inject.<lang>`, `@inject.content` + `@inject.lang` | parse the region as another language |
 | `@_x` | predicate helper; ignored |

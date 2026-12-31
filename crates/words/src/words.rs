@@ -26,12 +26,19 @@ impl std::fmt::Display for Mode {
 }
 
 /// One dictionary entry, as lowercase words (`user id` → `["user", "id"]`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Pair {
     /// The words to replace.
+    #[serde(serialize_with = "spaced")]
     pub from: Vec<String>,
     /// Their replacement.
+    #[serde(serialize_with = "spaced")]
     pub to: Vec<String>,
+}
+
+/// Serializes `words` as the config writes them: `user id`.
+fn spaced<S: serde::Serializer>(words: &[String], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&words.join(" "))
 }
 
 /// What to do with a match.
@@ -218,6 +225,15 @@ fn kind_for(text: &str, range: Range<usize>, case_source: &str, to: &[String]) -
                 && is_screaming(text.get(token(text, range.clone())).unwrap_or_default()) =>
         {
             Some(Case::Upper)
+        }
+        // `get2fa` is camelCase: a digit cannot show it, but the word replacing it has to
+        Some(Case::Lower)
+            if case_source.starts_with(|first: char| first.is_ascii_digit())
+                && text
+                    .get(..range.start)
+                    .is_some_and(|before| before.ends_with(char::is_alphabetic)) =>
+        {
+            Some(Case::Title)
         }
         case => case,
     };
@@ -498,6 +514,13 @@ mod tests {
                 );
                 pairs.reverse();
             }
+        }
+    }
+    #[test]
+    fn a_word_that_starts_with_a_digit_keeps_camel_case() {
+        for (old, new) in [("get2faCode", "getMfaCode"), ("get_2fa", "get_mfa")] {
+            assert_eq!(rename(old, "2fa", "mfa", Segment), new);
+            assert_eq!(rename(new, "mfa", "2fa", Segment), old);
         }
     }
     #[test]

@@ -3,10 +3,11 @@
 use crate::cli::Format;
 use crate::error::{Error, Status};
 use crate::io::Output;
-use config::languages::{Languages, of_path};
-use config::{Config, Kind, Rule};
+use crate::io::report::list;
+use config::languages::of_path;
+use config::{Config, Rule};
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
@@ -26,7 +27,7 @@ pub fn run(
     let (config, _) = super::load(root, config)?;
     match (file, format) {
         (None, Format::Pretty) => write_config(io.stdout, &config)?,
-        (None, Format::Json) => write_json(io.stdout, &Merged::new(&config))?,
+        (None, Format::Json) => write_json(io.stdout, &config)?,
         (Some(file), Format::Pretty) => write_file(io.stdout, &explain(file, root, &config))?,
         (Some(file), Format::Json) => write_json(io.stdout, &explain(file, root, &config))?,
     }
@@ -39,139 +40,27 @@ fn write_json(out: &mut dyn Write, value: &impl Serialize) -> Result<(), Error> 
     Ok(writeln!(out)?)
 }
 
-/// The merged config, with every default filled in.
-#[derive(Serialize)]
-struct Merged<'a> {
-    /// Every config file read, the main one last.
-    sources: &'a [PathBuf],
-    /// The keys that take one value or a list.
-    #[serde(flatten)]
-    settings: Settings<'a>,
-    /// The dictionary.
-    words: Vec<Word>,
-    /// The rules, in the order they are tried.
-    files: Vec<RuleView<'a>>,
-    /// Which files are in which language.
-    languages: &'a Languages,
-}
-
-/// The top-level keys above the first table.
-#[derive(Serialize)]
-struct Settings<'a> {
-    /// `allow_chains`.
-    allow_chains: bool,
-    /// `max_injection_depth`.
-    max_injection_depth: usize,
-    /// `keep`, sorted.
-    keep: BTreeSet<&'a str>,
-    /// `exclude`, the built-in ones first.
-    exclude: &'a [String],
-}
-
-/// A `[[words]]` entry.
-#[derive(Serialize)]
-struct Word {
-    /// The word to replace.
-    from: String,
-    /// Its replacement.
-    to: String,
-}
-
-/// A rule and where it is written.
-#[derive(Serialize)]
-struct RuleView<'a> {
-    /// The rule's glob.
-    glob: &'a str,
-    /// The files that set it, nearest first.
-    sources: &'a [PathBuf],
-    /// What it says.
-    #[serde(flatten)]
-    keys: Keys<'a>,
-}
-
-/// The keys of a `[files."glob"]` table.
-#[derive(Serialize)]
-struct Keys<'a> {
-    /// `kinds`.
-    kinds: &'a BTreeSet<Kind>,
-    /// `match`.
-    #[serde(rename = "match")]
-    mode: words::Mode,
-    /// `verify`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    verify: Option<&'a str>,
-}
-
-impl<'a> RuleView<'a> {
-    /// A view of `rule`.
-    fn new(rule: &'a Rule) -> Self {
-        Self {
-            glob: &rule.glob,
-            sources: &rule.sources,
-            keys: Keys {
-                kinds: &rule.kinds,
-                mode: rule.mode,
-                verify: rule.verify.as_deref(),
-            },
-        }
-    }
-}
-
-impl<'a> Merged<'a> {
-    /// A view of `config`.
-    fn new(config: &'a Config) -> Self {
-        Self {
-            sources: &config.sources,
-            settings: Settings {
-                allow_chains: config.allow_chains,
-                max_injection_depth: config.max_injection_depth,
-                keep: config.keep.iter().map(String::as_str).collect(),
-                exclude: &config.exclude_globs,
-            },
-            words: config
-                .pairs
-                .iter()
-                .map(|pair| Word {
-                    from: pair.from.join(" "),
-                    to: pair.to.join(" "),
-                })
-                .collect(),
-            files: config.rules.iter().map(RuleView::new).collect(),
-            languages: &config.languages,
-        }
-    }
-}
-
-/// Paths as a comma-separated list.
-fn list(paths: &[PathBuf]) -> String {
-    let shown: Vec<String> = paths
-        .iter()
-        .map(|path| path.display().to_string())
-        .collect();
-    shown.join(", ")
-}
-
 /// Writes the merged config as TOML that lexmorph reads back to the same config.
 fn write_config(out: &mut dyn Write, config: &Config) -> Result<(), Error> {
-    let merged = Merged::new(config);
-    writeln!(out, "# merged from {}", list(merged.sources))?;
-    write!(out, "{}", toml_text(&merged.settings)?)?;
-    for word in &merged.words {
-        writeln!(out, "\n[[words]]\n{}", toml_text(word)?.trim_end())?;
+    let mut merged = table(config)?;
+    merged.retain(|key, _| !matches!(key, "sources" | "files" | "languages"));
+    writeln!(out, "# merged from {}", list(&config.sources))?;
+    write!(out, "{merged}")?;
+    for rule in &config.rules {
+        let mut keys = table(rule)?;
+        keys.retain(|key, _| key != "sources" && key != "glob");
+        writeln!(out, "\n# from {}", list(&rule.sources))?;
+        let files = BTreeMap::from([("files", BTreeMap::from([(&rule.glob, keys)]))]);
+        write!(out, "{}", table(&files)?)?;
     }
-    for rule in &merged.files {
-        writeln!(out, "\n# from {}", list(rule.sources))?;
-        let table = BTreeMap::from([("files", BTreeMap::from([(rule.glob, &rule.keys)]))]);
-        write!(out, "{}", toml_text(&table)?)?;
-    }
-    let languages = BTreeMap::from([("languages", merged.languages)]);
-    write!(out, "\n{}", toml_text(&languages)?)?;
+    let languages = BTreeMap::from([("languages", &config.languages)]);
+    write!(out, "\n{}", table(&languages)?)?;
     Ok(())
 }
 
-/// `value` as TOML.
-fn toml_text(value: &impl Serialize) -> Result<String, Error> {
-    toml::to_string(value).map_err(|error| Error::Config(error.into()))
+/// `value` as a TOML table.
+fn table(value: &impl Serialize) -> Result<toml::Table, Error> {
+    toml::Table::try_from(value).map_err(|error| Error::Config(error.into()))
 }
 
 /// What the config says about one file.
@@ -184,31 +73,58 @@ struct Explained<'a> {
     /// Why it is never read, if so.
     skipped: Option<String>,
     /// The rule that applies: the first whose glob matches.
-    rule: Option<RuleView<'a>>,
+    rule: Option<&'a Rule>,
     /// Globs that match too, but come later.
     shadowed: Vec<&'a str>,
 }
 
 /// Looks `file` up in `config`; it does not have to exist.
 fn explain<'a>(file: &Path, root: &Path, config: &'a Config) -> Explained<'a> {
-    let relative: PathBuf = file
-        .strip_prefix(root)
-        .unwrap_or(file)
-        .components()
-        .filter(|component| *component != Component::CurDir)
-        .collect();
+    let relative = relative_to(root, file);
     let mut matching = config.rules.iter().filter(|rule| rule.matches(&relative));
     Explained {
         language: of_path(&config.languages, &relative),
         skipped: skipped(&relative, root, config),
-        rule: matching.next().map(RuleView::new),
+        rule: matching.next(),
         shadowed: matching.map(|rule| rule.glob.as_str()).collect(),
         file: relative,
     }
 }
 
+/// `file` as a path below `root`, however it is written; as given if it is not below it.
+fn relative_to(root: &Path, file: &Path) -> PathBuf {
+    let resolve = |path: &Path| {
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty());
+        // the folder is resolved, not the file: a symlink is explained as itself
+        let folder = parent.unwrap_or_else(|| Path::new(".")).canonicalize();
+        Some(folder.ok()?.join(path.file_name()?))
+    };
+    let below = |path: Option<PathBuf>| {
+        let below = path?
+            .strip_prefix(root.canonicalize().ok()?)
+            .ok()?
+            .to_owned();
+        Some(below)
+    };
+    below(resolve(&root.join(file)))
+        .or_else(|| below(resolve(file)))
+        .unwrap_or_else(|| {
+            file.strip_prefix(root)
+                .unwrap_or(file)
+                .components()
+                .filter(|component| *component != Component::CurDir)
+                .collect()
+        })
+}
+
 /// Why `relative` is never read, whatever the rules say.
 fn skipped(relative: &Path, root: &Path, config: &Config) -> Option<String> {
+    let outside = |component| matches!(component, Component::ParentDir | Component::RootDir);
+    if relative.components().any(outside) {
+        return Some("outside the project".to_owned());
+    }
     let excluded = relative
         .ancestors()
         .filter(|path| !path.as_os_str().is_empty())
@@ -217,10 +133,33 @@ fn skipped(relative: &Path, root: &Path, config: &Config) -> Option<String> {
     if let Some(glob) = excluded {
         return Some(format!("exclude {glob:?}"));
     }
-    let walked = || scan::walk::walk(root, config);
-    let missing = root.join(relative).is_file()
-        && !walked().iter().any(|(path, _)| path.as_path() == relative);
-    missing.then(|| "a config file, a symlink, or in .gitignore".to_owned())
+    not_walked(relative, root, config).map(str::to_owned)
+}
+
+/// Why the walk does not reach `relative`, a file no `exclude` names.
+fn not_walked(relative: &Path, root: &Path, config: &Config) -> Option<&'static str> {
+    let path = root.join(relative);
+    let is_config = |canonical: PathBuf| {
+        let mut sources = config.sources.iter();
+        sources.any(|source| {
+            source
+                .canonicalize()
+                .is_ok_and(|source| source == canonical)
+        })
+    };
+    if path.is_symlink() {
+        Some("a symlink")
+    } else if !path.exists() {
+        Some("not found; the rest is what would apply")
+    } else if path.is_dir() {
+        Some("a folder, not a file")
+    } else if path.canonicalize().is_ok_and(is_config) {
+        Some("a config file")
+    } else {
+        let walked = scan::walk::walk(root, config);
+        let is_walked = walked.iter().any(|(file, _)| file == relative);
+        (!is_walked).then_some("ignored by git, or below a symlink")
+    }
 }
 
 /// Writes what the config says about a file, one fact per line.
@@ -233,16 +172,20 @@ fn write_file(out: &mut dyn Write, explained: &Explained<'_>) -> std::io::Result
     let Some(rule) = &explained.rule else {
         return writeln!(out, "  rule      none: this file is never read");
     };
-    let kinds: Vec<&str> = rule.keys.kinds.iter().map(|kind| kind.as_str()).collect();
+    let kinds: Vec<&str> = rule.kinds.iter().map(|kind| kind.as_str()).collect();
     writeln!(
         out,
         "  rule      files.{:?} ({})",
         rule.glob,
-        list(rule.sources)
+        list(&rule.sources)
     )?;
     writeln!(out, "  kinds     {}", kinds.join(" "))?;
-    writeln!(out, "  match     {}", rule.keys.mode)?;
-    writeln!(out, "  verify    {}", rule.keys.verify.unwrap_or("none"))?;
+    writeln!(out, "  match     {}", rule.mode)?;
+    writeln!(
+        out,
+        "  verify    {}",
+        rule.verify.as_deref().unwrap_or("none")
+    )?;
     for glob in &explained.shadowed {
         writeln!(
             out,

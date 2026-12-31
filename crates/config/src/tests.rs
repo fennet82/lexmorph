@@ -187,6 +187,25 @@ fn a_nearer_file_wins_and_its_new_globs_come_first() {
 }
 
 #[test]
+fn a_new_glob_stays_where_it_is_written() {
+    let (_dir, config) = load(&[
+        (
+            "lexmorph.toml",
+            "extends = [\"a.toml\"]\n[files.\"first\"]\nkinds = []\n[files.\"src/a/**\"]\nkinds = []\n[files.\"src/**\"]\nkinds = [\"type\"]\n",
+        ),
+        (
+            "a.toml",
+            &format!(
+                "{WORDS}[files.\"test\"]\nkinds = []\n[files.\"src/a/**\"]\nkinds = [\"type\"]\n[files.\"**\"]\nkinds = []\n"
+            ),
+        ),
+    ]);
+    let config = config.unwrap();
+    let globs: Vec<&str> = config.rules.iter().map(|rule| rule.glob.as_str()).collect();
+    assert_eq!(globs, ["first", "test", "src/a/**", "src/**", "**"]);
+}
+
+#[test]
 fn a_file_extended_twice_counts_once() {
     let base = format!("{WORDS}[files.\"*.ts\"]\nkinds = [\"type\"]\n");
     let (_dir, config) = load(&[
@@ -213,7 +232,17 @@ fn extends_errors_name_the_files() {
         ("folder", "", "is a folder"),
         ("a.toml", "extends = [\"lexmorph.toml\"]", "extends cycle"),
         ("a.toml", "kinds = 1", "a.toml"),
-        ("a.toml", "keep = []", "`words`"),
+        ("a.toml", "keep = []", "lexmorph.toml: `words`"),
+        (
+            "a.toml",
+            "[[words]]\nfrom = \"x\"\nto = \"X\"",
+            "\"x\" is renamed to itself",
+        ),
+        (
+            "a.toml",
+            "[[words]]\nfrom = \"x\"\nto = \"y\"\n[files.\"*.ts\"]\n",
+            "a.toml: files.\"*.ts\": missing `kinds`",
+        ),
         ("a.toml", "[files.\"*.ts\"]\nkinds = [\"klass\"]", "line 2"),
         (
             "a.toml",

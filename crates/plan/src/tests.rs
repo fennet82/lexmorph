@@ -303,3 +303,109 @@ fn rust_use_of_another_crate_in_the_workspace_is_renamed() {
         .replace("::Bla::new(bla)", "::Hello::new(hello)");
     assert_eq!(out(&project, &plan, "app/src/main.rs"), expected);
 }
+
+#[test]
+fn a_glob_import_keeps_its_module() {
+    let main = "use my_words::bla::*;\nuse crate::bla::*;\nuse my_words::bla;\nuse my_words::{bla, Bla};\nfn main() {\n    let bla = bla::run();\n    drop(bla);\n}\n";
+    let files = [
+        ("words/Cargo.toml", "[package]\nname = \"my-words\"\n"),
+        ("words/src/bla.rs", "pub struct Bla;\npub fn run() {}\n"),
+        ("app/src/main.rs", main),
+    ];
+    let (_dir, project, _, plan) = plan_for(&files, r#"["function", "type", "variable"]"#, "[]");
+    let expected = main
+        .replace("Bla", "Hello")
+        .replace("let bla", "let hello")
+        .replace("drop(bla)", "drop(hello)");
+    assert_eq!(out(&project, &plan, "app/src/main.rs"), expected);
+}
+
+#[test]
+fn an_imported_python_module_keeps_its_name() {
+    let kinds = r#"["function", "variable", "parameter"]"#;
+    let main = "from app import bla as m\ndef f(bla):\n    return bla + m.X\n";
+    let files = [("app/bla.py", "X = 1\n"), ("main.py", main)];
+    let (_dir, project, _, plan) = plan_for(&files, kinds, "[]");
+    let expected = main
+        .replace("f(bla)", "f(hello)")
+        .replace("return bla", "return hello");
+    assert_eq!(out(&project, &plan, "main.py"), expected);
+    assert_eq!(codes(&plan), vec![(1, 17, "import")]);
+    // without an alias, every use in the file is the module
+    let main = "from . import bla\nprint(bla.X)\n";
+    let files = [("app/bla.py", "X = 1\nbla = 2\n"), ("app/main.py", main)];
+    let (_dir, project, _, plan) = plan_for(&files, kinds, "[]");
+    assert_eq!(out(&project, &plan, "app/main.py"), main);
+}
+
+#[test]
+fn an_aliased_library_name_leaves_the_projects_own_alone() {
+    let own = "from models import Bla\n";
+    let library = "from authlib import Bla as Auth\n";
+    let uses = "print(Bla(), Auth)\n";
+    for [first, second] in [[own, library], [library, own]] {
+        let main = format!("{first}{second}{uses}");
+        let files = [
+            ("models.py", "class Bla: pass\n"),
+            ("main.py", main.as_str()),
+        ];
+        let (_dir, project, _, plan) = plan_for(&files, r#"["type"]"#, "[]");
+        let expected = main
+            .replace("models import Bla", "models import Hello")
+            .replace("print(Bla", "print(Hello");
+        assert_eq!(out(&project, &plan, "main.py"), expected);
+        assert_eq!(codes(&plan).len(), 1, "{:?}", codes(&plan));
+    }
+    let own = "import { Bla } from \"./models\";\n";
+    let library = "import { Bla as Auth } from \"authlib\";\n";
+    for [first, second] in [[own, library], [library, own]] {
+        let main = format!("{first}{second}new Bla(); new Auth();\n");
+        for name in ["main.ts", "main.js"] {
+            let files = [
+                ("models.ts", "export class Bla {}\n"),
+                (name, main.as_str()),
+            ];
+            let (_dir, project, _, plan) = plan_for(&files, r#"["type"]"#, "[]");
+            let expected = main
+                .replace("{ Bla }", "{ Hello }")
+                .replace("new Bla", "new Hello");
+            assert_eq!(out(&project, &plan, name), expected);
+        }
+    }
+}
+
+#[test]
+fn only_calls_that_load_a_module_are_imports() {
+    let source = "vi.stubEnv(\"BLA_KEY\", \"1\");\njest.fn(\"bla\");\nprocess.env[\"BLA_KEY\"];\n";
+    for name in ["a.ts", "a.js"] {
+        let (_dir, project, _, plan) = plan_for(&[(name, source)], r#"["string"]"#, "[]");
+        let expected = source.replace("BLA", "HELLO").replace("bla", "hello");
+        assert_eq!(out(&project, &plan, name), expected);
+    }
+}
+
+#[test]
+fn rust_format_arguments_are_only_read_from_format_strings() {
+    let source = "fn main() {\n    let bla = 1;\n    assert_eq!(route(&[1, 2]), \"/{bla}/x\");\n    format!(\"{}\", \"{bla}\");\n    assert_eq!(1, 1, \"{bla:>bla$}\");\n    write!(out(1, 2), \"{bla}\");\n    log::info!(target: \"{bla}\", \"{bla}\");\n    other!(\"{bla}\");\n}\n";
+    let (_dir, project, _, plan) = plan_for(&[("a.rs", source)], r#"["variable"]"#, "[]");
+    let expected = source
+        .replace("let bla", "let hello")
+        .replace("{bla:>bla$}", "{hello:>hello$}")
+        .replace("2), \"{bla}\"", "2), \"{hello}\"")
+        .replace(", \"{bla}\");\n    other", ", \"{hello}\");\n    other");
+    assert_eq!(out(&project, &plan, "a.rs"), expected);
+}
+
+#[test]
+fn markdown_links_follow_files_and_urls_stay() {
+    let source = "# bla\n\n[bla](./bla.md) [bla](docs/bla.md#bla) [bla](#bla) [bla](https://bla.io/bla) <https://bla.io> https://bla.io/bla. ![bla](missing-bla.png)\n\n[bla]: ./bla.md\n";
+    let files = [("a.md", source), ("bla.md", ""), ("docs/bla.md", "")];
+    let moved = "# hello\n\n[hello](./hello.md) [hello](docs/hello.md#bla) [hello](#hello) [hello](https://bla.io/bla) <https://bla.io> https://bla.io/bla. ![hello](missing-bla.png)\n\n[hello]: ./hello.md\n";
+    let (_dir, project, _, plan) = plan_for(&files, r#"["text", "file"]"#, "[]");
+    assert_eq!(out(&project, &plan, "a.md"), moved);
+    let (_dir, project, _, plan) = plan_for(&files, r#"["text"]"#, "[]");
+    let kept = moved
+        .replace("./hello.md", "./bla.md")
+        .replace("docs/hello.md", "docs/bla.md");
+    assert_eq!(out(&project, &plan, "a.md"), kept);
+}
