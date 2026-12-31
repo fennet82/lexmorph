@@ -1,4 +1,4 @@
-# The defaults every lexmorph.toml builds on. A config may set any key here: a single value
+# The defaults every lexmorph.toml builds on, merged like a file it `extends`: a single value
 # replaces the default, `exclude` adds globs, and `[languages.<name>]` adds file patterns.
 
 # Allow chained renames (a → b while b → c) and swaps; off, they are refused.

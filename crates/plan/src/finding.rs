@@ -1,7 +1,7 @@
 //! What lexmorph reports: each finding's location, severity and code.
 
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Whether a finding blocks `--write`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -59,6 +59,10 @@ pub enum Code {
     NotEnabled,
     /// `allow_chains`: a word is both renamed and a rename target.
     Chain,
+    /// No rule covers any file, so nothing was checked.
+    NoFiles,
+    /// A rule of the main config is the first match for no file.
+    UnusedRule,
 }
 
 impl Code {
@@ -82,6 +86,30 @@ impl Code {
             Self::Rename => "rename",
             Self::NotEnabled => "not-enabled",
             Self::Chain => "chain",
+            Self::NoFiles => "no-files",
+            Self::UnusedRule => "unused-rule",
+        }
+    }
+
+    /// Whether findings of this code block `--write`.
+    #[must_use]
+    pub const fn severity(self) -> Severity {
+        match self {
+            Self::Collision | Self::TargetExists | Self::Rename | Self::NoFiles => Severity::Error,
+            Self::External
+            | Self::Import
+            | Self::Ambiguous
+            | Self::Possible
+            | Self::MixedCase
+            | Self::Contract
+            | Self::FolderScope
+            | Self::ParseError
+            | Self::NotUtf8
+            | Self::Unreadable
+            | Self::Internal
+            | Self::NotEnabled
+            | Self::Chain
+            | Self::UnusedRule => Severity::Warning,
         }
     }
 }
@@ -114,4 +142,19 @@ pub struct Finding {
     pub code: Code,
     /// What happened and what to do.
     pub message: String,
+}
+
+impl Finding {
+    /// A finding at `(line, column)` of `path`; `(0, 0)` is the whole file.
+    #[must_use]
+    pub fn new(path: &Path, (line, column): (usize, usize), code: Code, message: String) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            line,
+            column,
+            severity: code.severity(),
+            code,
+            message,
+        }
+    }
 }

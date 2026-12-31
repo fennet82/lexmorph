@@ -3,9 +3,11 @@
 #![forbid(unsafe_code)]
 
 pub mod languages;
+mod layer;
 
 use anyhow::Context;
 use languages::Languages;
+use layer::{Layer, RawRule, RawWord};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -91,56 +93,55 @@ impl Kind {
 /// One `[files."glob"]` table: what to rename in the files it matches.
 #[derive(Clone, Debug)]
 pub struct Rule {
+    /// The glob, as written.
+    pub glob: String,
     /// The kinds renamed in these files.
     pub kinds: BTreeSet<Kind>,
     /// Whether the word must be a whole segment or may sit inside one.
     pub mode: Mode,
     /// Shell command run after `--write`; failing it fails the command.
     pub verify: Option<String>,
+    /// The config files that set any part of it, nearest first.
+    pub sources: Vec<PathBuf>,
+    /// The glob, compiled.
+    matcher: globset::GlobMatcher,
 }
 
-/// A validated `lexmorph.toml`.
+impl Rule {
+    /// Whether the rule's glob matches the root-relative path.
+    #[must_use]
+    pub fn matches(&self, relative: &Path) -> bool {
+        self.matcher.is_match(relative)
+    }
+}
+
+/// A validated `lexmorph.toml`, with every file it extends merged in.
 #[derive(Clone, Debug)]
 pub struct Config {
-    /// Where the config was loaded from, if from a file.
-    pub path: Option<PathBuf>,
+    /// Every config file read, the main one last; none of them is ever renamed or edited.
+    pub sources: Vec<PathBuf>,
     /// The dictionary, as `from` → `to` word pairs.
     pub pairs: Vec<Pair>,
     /// Allowed chains and swaps (`bla → hello → cat`), each to be reported as a warning.
     pub chains: Vec<String>,
+    /// `allow_chains`.
+    pub allow_chains: bool,
     /// Exact tokens never renamed.
     pub keep: HashSet<String>,
-    /// The rules, in file order; the first match wins.
+    /// The rules, in order; the first match wins.
     pub rules: Vec<Rule>,
-    /// The `default.toml` excludes plus the config's `exclude`.
+    /// The `exclude` globs, as written: `default.toml`'s, then the config's.
+    pub exclude_globs: Vec<String>,
+    /// `exclude_globs`, compiled.
     pub exclude: globset::GlobSet,
     /// How each language's files are recognized: `default.toml` plus the config's additions.
     pub languages: Languages,
     /// How many levels of code inside code (`<script>` in HTML in Markdown) are parsed.
     pub max_injection_depth: usize,
-    /// Compiled rule globs, one per rule.
-    matchers: Vec<globset::GlobMatcher>,
 }
 
-/// The defaults every config extends, shipped as `default.toml`.
-const DEFAULTS: &str = include_str!("../default.toml");
-
-/// `default.toml` as written: a value for every key a config may leave out.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Defaults {
-    /// `allow_chains`.
-    allow_chains: bool,
-    /// `match`, for rules that do not set it.
-    #[serde(rename = "match")]
-    mode: Mode,
-    /// `max_injection_depth`.
-    max_injection_depth: usize,
-    /// Globs never walked, before the config's own `exclude`.
-    exclude: Vec<String>,
-    /// `[languages.<name>]` tables.
-    languages: Languages,
-}
+/// The rules of a new config, for `lexmorph init`; the words go above them.
+pub const STARTER: &str = include_str!("../starter.toml");
 
 /// The `[languages.<name>]` tables of `default.toml`, before any config adds to them.
 ///
@@ -148,110 +149,70 @@ struct Defaults {
 ///
 /// Fails only if the shipped `default.toml` is invalid, which the tests rule out.
 pub fn default_languages() -> anyhow::Result<Languages> {
-    let defaults: Defaults = toml::from_str(DEFAULTS).context("default.toml")?;
-    Ok(defaults.languages)
-}
-
-/// A `[[words]]` entry as written.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawWord {
-    /// The word to replace.
-    from: String,
-    /// Its replacement.
-    to: String,
-}
-
-/// A `[files."glob"]` table as written.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawRule {
-    /// `kinds`.
-    #[serde(default)]
-    kinds: BTreeSet<Kind>,
-    /// `match`.
-    #[serde(rename = "match")]
-    mode: Option<Mode>,
-    /// `verify`.
-    verify: Option<String>,
-}
-
-/// The whole file as written, before validation.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Raw {
-    /// `keep`.
-    #[serde(default)]
-    keep: Vec<String>,
-    /// `exclude`.
-    #[serde(default)]
-    exclude: Vec<String>,
-    /// `allow_chains`.
-    allow_chains: Option<bool>,
-    /// `match`, for rules that do not set it.
-    #[serde(rename = "match")]
-    mode: Option<Mode>,
-    /// `max_injection_depth`.
-    max_injection_depth: Option<usize>,
-    /// `[languages.<name>]` additions.
-    #[serde(default)]
-    languages: Languages,
-    /// `[[words]]`.
-    words: Vec<RawWord>,
-    /// `[files."glob"]` tables, in file order.
-    #[serde(default)]
-    files: toml::Table,
+    Ok(Layer::defaults()?.languages)
 }
 
 impl Config {
-    /// Reads and parses the config at `path`.
+    /// Reads the config at `path` and every file it extends.
     ///
     /// # Errors
     ///
-    /// Fails when the file cannot be read or is not a valid config (see [`Config::parse`]).
+    /// Fails when a file cannot be read or the result is not valid (see [`Config::parse`]).
     pub fn load(path: &Path) -> anyhow::Result<Self> {
-        let source = std::fs::read_to_string(path).with_context(|| path.display().to_string())?;
-        let mut config = Self::parse(&source).with_context(|| path.display().to_string())?;
-        config.path = Some(path.to_path_buf());
-        Ok(config)
+        let mut files = layer::Files::default();
+        files.read(path)?;
+        Self::resolve(files)
     }
 
-    /// Parses a config from TOML text.
+    /// Parses a config from TOML text; `extends` paths are relative to the current folder.
     ///
     /// # Errors
     ///
-    /// Fails on invalid TOML, unknown kinds, an empty or malformed `words` list, a word renamed
-    /// twice, two words renamed to one, a chain or swap without `allow_chains`, or an invalid glob.
+    /// Fails on invalid TOML, unknown kinds, a rule without `kinds`, an empty or malformed
+    /// `words` list, a word renamed twice, two words renamed to one, a chain or swap without
+    /// `allow_chains`, an invalid glob, or an `extends` that is missing, not local or a cycle.
     pub fn parse(source: &str) -> anyhow::Result<Self> {
-        let raw: Raw = toml::from_str(source)?;
+        let mut files = layer::Files::default();
+        files.add(source, Path::new(""))?;
+        Self::resolve(files)
+    }
+
+    /// Merges `files` over `default.toml` and validates the result.
+    fn resolve(files: layer::Files) -> anyhow::Result<Self> {
+        let sources = files.sources();
+        let merged = files.merge()?;
         anyhow::ensure!(
-            !raw.words.is_empty(),
-            "`words` must have at least one entry"
+            !merged.words.is_empty(),
+            "`words` must have at least one entry, here or in a file it extends"
         );
-        let mut defaults: Defaults = toml::from_str(DEFAULTS).context("default.toml")?;
-        let pairs = dictionary(&raw.words)?;
+        let pairs = dictionary(&merged.words)?;
         let chains = chains(&pairs);
+        let allow_chains = merged.allow_chains.unwrap_or_default();
         if let Some(first) = chains.first() {
             anyhow::ensure!(
-                raw.allow_chains.unwrap_or(defaults.allow_chains),
+                allow_chains,
                 "chained rename {first}: a word is both renamed and a rename target; set \
                  `allow_chains = true` to rename every word once, in one pass"
             );
         }
-        let (rules, matchers) = rules(raw.files, raw.mode.unwrap_or(defaults.mode))?;
-        languages::merge(&mut defaults.languages, raw.languages)?;
+        let mode = merged.mode.unwrap_or_default();
         Ok(Self {
-            path: None,
+            sources,
             pairs,
             chains,
-            keep: raw.keep.into_iter().collect(),
-            rules,
-            exclude: excludes(&defaults.exclude, &raw.exclude)?,
-            languages: defaults.languages,
-            max_injection_depth: raw
+            allow_chains,
+            keep: merged.keep.into_iter().collect(),
+            rules: merged
+                .files
+                .into_iter()
+                .map(|(glob, raw)| rule(glob, raw, mode))
+                .collect::<anyhow::Result<_>>()?,
+            exclude: excludes(&merged.exclude)?,
+            exclude_globs: merged.exclude,
+            languages: merged.languages,
+            max_injection_depth: merged
                 .max_injection_depth
-                .unwrap_or(defaults.max_injection_depth),
-            matchers,
+                .context("default.toml: max_injection_depth")?,
         })
     }
 
@@ -269,30 +230,27 @@ impl Config {
     /// Index of the first rule whose glob matches the root-relative path.
     #[must_use]
     pub fn rule_for(&self, relative: &Path) -> Option<usize> {
-        self.matchers
-            .iter()
-            .position(|matcher| matcher.is_match(relative))
+        self.rules.iter().position(|rule| rule.matches(relative))
     }
 }
 
 /// The `words` list as pairs, refusing malformed words, fan-outs and merges.
 fn dictionary(words: &[RawWord]) -> anyhow::Result<Vec<Pair>> {
-    for word in words.iter().flat_map(|entry| [&entry.from, &entry.to]) {
-        anyhow::ensure!(
-            is_word(word),
-            "word {word:?} must be ASCII alphanumeric words separated by single spaces"
-        );
+    for word in words {
+        for text in [&word.from, &word.to] {
+            anyhow::ensure!(
+                is_word(text),
+                "word {text:?}{} must be ASCII alphanumeric words separated by single spaces",
+                word.origin()
+            );
+        }
     }
-    let pairs: Vec<Pair> = words
-        .iter()
-        .map(|entry| Pair::new(&entry.from, &entry.to))
-        .collect();
-    for (index, earlier) in pairs.iter().enumerate() {
-        for later in pairs.iter().skip(index + 1) {
+    for (index, earlier) in words.iter().enumerate() {
+        for later in words.iter().skip(index + 1) {
             unique(earlier, later)?;
         }
     }
-    Ok(pairs)
+    Ok(words.iter().map(RawWord::pair).collect())
 }
 
 /// Whether `word` is ASCII alphanumeric words separated by single spaces.
@@ -303,36 +261,43 @@ fn is_word(word: &str) -> bool {
             .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_alphanumeric()))
 }
 
-/// Refuses two pairs with the same source (fan-out) or the same target (merge).
-fn unique(earlier: &Pair, later: &Pair) -> anyhow::Result<()> {
-    let (from, to) = (earlier.from.join(" "), earlier.to.join(" "));
-    anyhow::ensure!(earlier.from != later.from, "word {from:?} is renamed twice");
+/// Refuses two entries with the same source (fan-out) or the same target (merge).
+fn unique(earlier: &RawWord, later: &RawWord) -> anyhow::Result<()> {
+    let (left, right) = (earlier.pair(), later.pair());
+    let (from, to) = (left.from.join(" "), left.to.join(" "));
     anyhow::ensure!(
-        earlier.to != later.to,
-        "words {from:?} and {:?} both rename to {to:?}; `--reverse` could not undo that",
-        later.from.join(" ")
+        left.from != right.from,
+        "word {from:?} is renamed twice{}",
+        later.origin()
+    );
+    anyhow::ensure!(
+        left.to != right.to,
+        "words {from:?}{} and {:?}{} both rename to {to:?}; `--reverse` could not undo that",
+        earlier.origin(),
+        right.from.join(" "),
+        later.origin()
     );
     Ok(())
 }
 
-/// The `[files."glob"]` tables as rules and their glob matchers, in order.
-fn rules(files: toml::Table, mode: Mode) -> anyhow::Result<(Vec<Rule>, Vec<globset::GlobMatcher>)> {
-    let mut rules = Vec::with_capacity(files.len());
-    let mut matchers = Vec::with_capacity(files.len());
-    for (glob, table) in files {
-        let rule: RawRule = table
-            .try_into()
-            .with_context(|| format!("files.{glob:?}"))?;
-        let pattern =
-            globset::Glob::new(from_root(&glob)).with_context(|| format!("files.{glob:?}"))?;
-        matchers.push(pattern.compile_matcher());
-        rules.push(Rule {
-            kinds: rule.kinds,
-            mode: rule.mode.unwrap_or(mode),
-            verify: rule.verify,
-        });
-    }
-    Ok((rules, matchers))
+/// The merged `[files."glob"]` table as a rule; `mode` applies when it sets no `match`.
+fn rule(glob: String, raw: RawRule, mode: Mode) -> anyhow::Result<Rule> {
+    let pattern =
+        globset::Glob::new(from_root(&glob)).with_context(|| format!("files.{glob:?}"))?;
+    let kinds = raw.kinds.with_context(|| {
+        format!(
+            "files.{glob:?}: missing `kinds`; list what to rename, or write `kinds = []` to \
+             leave these files alone"
+        )
+    })?;
+    Ok(Rule {
+        glob,
+        kinds,
+        mode: raw.mode.unwrap_or(mode),
+        verify: raw.verify,
+        sources: raw.sources,
+        matcher: pattern.compile_matcher(),
+    })
 }
 
 /// A glob as matched against root-relative paths: `./src/`, `/src` and `src` are the same.
@@ -342,10 +307,10 @@ fn from_root(glob: &str) -> &str {
     glob.strip_suffix('/').unwrap_or(glob)
 }
 
-/// The `default.toml` excludes followed by the config's own.
-fn excludes(defaults: &[String], extra: &[String]) -> anyhow::Result<globset::GlobSet> {
+/// The `exclude` globs, compiled.
+fn excludes(patterns: &[String]) -> anyhow::Result<globset::GlobSet> {
     let mut excludes = globset::GlobSetBuilder::new();
-    for pattern in defaults.iter().chain(extra) {
+    for pattern in patterns {
         excludes.add(
             globset::Glob::new(from_root(pattern))
                 .with_context(|| format!("exclude {pattern:?}"))?,
@@ -375,112 +340,4 @@ fn chains(pairs: &[Pair]) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const EXAMPLE: &str = r#"
-keep = ["helloWorld"]
-[[words]]
-from = "bla"
-to = "hello"
-[files."**/*.{ts,js}"]
-kinds = ["function", "type", "file"]
-verify = "npx tsc --noEmit"
-[files."helm/**/*.yml"]
-kinds = ["field", "string"]
-match = "substring"
-[files."**/*"]
-kinds = ["comment"]
-"#;
-
-    #[test]
-    fn parses_in_order_first_match_wins() {
-        let config = Config::parse(EXAMPLE).unwrap();
-        assert_eq!(config.rule_for(Path::new("src/a.ts")), Some(0));
-        assert_eq!(config.rule_for(Path::new("helm/x.yml")), Some(1));
-        assert_eq!(config.rule_for(Path::new("README.md")), Some(2));
-        assert_eq!(config.rules[0].mode, Mode::Segment);
-        assert_eq!(config.rules[1].mode, Mode::Substring);
-        assert!(config.keep.contains("helloWorld"));
-    }
-    #[test]
-    fn parses_exclude() {
-        let error = format!(
-            "{:#}",
-            Config::parse("exclude = [\"a/[\"]\n[[words]]\nfrom = \"a\"\nto = \"b\"").unwrap_err()
-        );
-        assert!(error.contains("a/["), "{error}");
-    }
-    #[test]
-    fn globs_may_be_written_as_paths() {
-        for written in ["src/bla", "src/bla/", "/src/bla", "./src/bla/"] {
-            let config = Config::parse(&format!(
-                "exclude = [\"{written}\"]\n[[words]]\nfrom = \"a\"\nto = \"b\"\n[files.\"./src/*.ts\"]\nkinds = []"
-            ))
-            .unwrap();
-            assert!(config.exclude.is_match("src/bla"), "{written}");
-            assert_eq!(config.rule_for(Path::new("src/a.ts")), Some(0));
-        }
-    }
-    #[test]
-    fn a_bad_rule_glob_is_named() {
-        let text = "[[words]]\nfrom = \"a\"\nto = \"b\"\n[files.\"a/[\"]\nkinds = []";
-        let error = format!("{:#}", Config::parse(text).unwrap_err());
-        assert!(error.contains("files.\"a/[\""), "{error}");
-    }
-    #[test]
-    fn reversed_swaps_pairs() {
-        let config = Config::parse(EXAMPLE).unwrap().reversed();
-        assert_eq!(config.pairs, vec![Pair::new("hello", "bla")]);
-    }
-    #[test]
-    fn rejects_bad_configs() {
-        let bad = |text: &str| format!("{:#}", Config::parse(text).unwrap_err());
-        assert!(bad("[[words]]\nfrom = \"bla!\"\nto = \"x\"").contains("alphanumeric"));
-        assert!(
-            bad("[[words]]\nfrom = \"a\"\nto = \"b\"\n[files.\"*\"]\nkinds = [\"klass\"]")
-                .contains("klass")
-        );
-        assert!(bad("").contains("words"));
-    }
-    #[test]
-    fn fan_out_and_merge_are_errors_whatever_the_setting() {
-        for allow in [false, true] {
-            let fan_out = graph(&[("bla", "hello"), ("Bla", "cat")], allow).unwrap_err();
-            assert!(fan_out.contains("\"bla\" is renamed twice"), "{fan_out}");
-            let merge = graph(&[("bla", "cat"), ("hello", "cat")], allow).unwrap_err();
-            let expected = "\"bla\" and \"hello\" both rename to \"cat\"";
-            assert!(merge.contains(expected), "{merge}");
-        }
-    }
-
-    #[test]
-    fn chains_need_allow_chains() {
-        let chain = [("bla", "hello"), ("hello", "cat")];
-        let refused = graph(&chain, false).unwrap_err();
-        assert!(refused.contains("bla → hello → cat"), "{refused}");
-        assert!(refused.contains("allow_chains"), "{refused}");
-        assert_eq!(graph(&chain, true).unwrap().chains, ["bla → hello → cat"]);
-        assert_eq!(
-            graph(&[("bla", "hello")], false).unwrap().chains,
-            Vec::<String>::new()
-        );
-    }
-
-    #[test]
-    fn a_swap_is_a_chain_both_ways() {
-        let swap = graph(&[("bla", "hello"), ("hello", "bla")], true).unwrap();
-        assert_eq!(swap.chains, ["bla → hello → bla", "hello → bla → hello"]);
-        assert_eq!(swap.reversed().chains, swap.chains);
-    }
-
-    /// Parses a dictionary of `words` with `allow_chains = allow`; errors as their full chain.
-    fn graph(words: &[(&str, &str)], allow: bool) -> Result<Config, String> {
-        let entries: String = words
-            .iter()
-            .flat_map(|(from, to)| ["[[words]]\nfrom = \"", from, "\"\nto = \"", to, "\"\n"])
-            .collect();
-        Config::parse(&format!("allow_chains = {allow}\n{entries}"))
-            .map_err(|error| format!("{error:#}"))
-    }
-}
+mod tests;

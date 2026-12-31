@@ -20,6 +20,13 @@ pub fn run(cli: Cli, io: &mut io::Output<'_>) -> Result<Status, Error> {
     match cli.command {
         Command::Run { common, write } => commands::rename::run(&common, Mode::Run, write, io),
         Command::Lint { common, fix } => commands::rename::run(&common, Mode::Lint, fix, io),
+        Command::Init { path, from, to } => commands::init::run(&path, &from, &to, io),
+        Command::Config {
+            file,
+            root,
+            config,
+            format,
+        } => commands::config::run(file.as_deref(), &root, config.as_deref(), format, io),
         Command::Languages { format } => commands::languages::run(format, io),
     }
 }

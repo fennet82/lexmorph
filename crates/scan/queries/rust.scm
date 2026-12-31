@@ -11,8 +11,12 @@
 (let_declaration pattern: (identifier) @def.variable)
 (const_item name: (identifier) @def.variable)
 (static_item name: (identifier) @def.variable)
-; a path inside this crate is renamed like any other use; only other crates' paths are imports
-(use_declaration argument: (_) @import (#not-match? @import "^(crate|self|super)::"))
+; a path inside the project is renamed like any other use; only other crates' paths are imports
+(use_declaration argument: (_) @import.crate)
+; the modules on a path: `mod` items are not renamed, so neither are these
+(scoped_identifier path: [(identifier) @import (scoped_identifier name: (identifier) @import)] (#match? @import "^[a-z_]"))
+(scoped_type_identifier path: [(identifier) @import (scoped_identifier name: (identifier) @import)] (#match? @import "^[a-z_]"))
+(scoped_use_list path: [(identifier) @import (scoped_identifier name: (identifier) @import)] (#match? @import "^[a-z_]"))
 (mod_item name: (identifier) @import)
 [(identifier) (type_identifier) (field_identifier) (shorthand_field_identifier)] @name
 (string_content) @text.string

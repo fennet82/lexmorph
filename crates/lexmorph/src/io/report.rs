@@ -1,30 +1,62 @@
 //! Renders plans and findings: the eslint-style report, the diff and JSON.
 
 use owo_colors::OwoColorize;
-use plan::apply::Verified;
+use plan::apply::{Check, Verified};
 use plan::finding::{Finding, Severity};
 use plan::{Plan, apply_edits};
 use scan::Project;
 use std::collections::BTreeSet;
 use std::io::Write;
 
-/// Writes the eslint-style report (and the diff, when `diff`) to `out`.
+/// What a command did with its plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// `run`: showed it.
+    Preview,
+    /// `lint`: reported it.
+    Lint,
+    /// `--write` or `--fix`: applied it.
+    Written,
+    /// `--write` or `--fix`: errors stopped it.
+    Refused,
+}
+
+/// Everything a report says about one command.
+#[derive(Clone, Copy, Debug)]
+pub struct Report<'a> {
+    /// The scanned project.
+    pub project: &'a Project,
+    /// The plan.
+    pub plan: &'a Plan,
+    /// The plan's findings and the command's own.
+    pub findings: &'a [Finding],
+    /// The `verify` commands the plan calls for.
+    pub checks: &'a [Check],
+    /// The `verify` commands that ran.
+    pub verified: &'a [Verified],
+    /// What became of the plan.
+    pub outcome: Outcome,
+    /// Whether the dictionary was used backwards.
+    pub reverse: bool,
+}
+
+/// `count` and `noun`, plural unless it is one.
+fn counted(count: usize, noun: &str) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {noun}{plural}")
+}
+
+/// Writes the eslint-style report, with the diff of a preview, to `out`.
 ///
 /// # Errors
 ///
 /// Fails only when `out` cannot be written to.
-pub fn pretty(
-    out: &mut dyn Write,
-    project: &Project,
-    plan: &Plan,
-    findings: &[Finding],
-    diff: bool,
-    color: bool,
-) -> std::io::Result<()> {
-    if diff {
-        write_diff(out, project, plan, color)?;
+pub fn pretty(out: &mut dyn Write, report: &Report<'_>, color: bool) -> std::io::Result<()> {
+    let plan = report.plan;
+    if report.outcome == Outcome::Preview {
+        write_diff(out, report.project, plan, color)?;
     }
-    write_findings(out, findings, color)?;
+    write_findings(out, report.findings, color)?;
 
     let renames: Vec<_> = plan.folders.iter().chain(&plan.files).collect();
     if !renames.is_empty() {
@@ -33,27 +65,113 @@ pub fn pretty(
             writeln!(out, "  {} → {}", old.display(), new.display())?;
         }
     }
+    writeln!(out, "\n{}", summary(report, color))?;
+    write_outcome(out, report)
+}
 
+/// The line that counts the findings and the files checked.
+fn summary(report: &Report<'_>, color: bool) -> String {
+    let findings = report.findings;
     let errors = findings
         .iter()
         .filter(|finding| finding.severity == Severity::Error)
         .count();
-    let warnings = findings.len() - errors;
-    let summary = if findings.is_empty() {
-        "✔ no problems".to_owned()
+    let checked = format!("{} checked", counted(report.project.scans.len(), "file"));
+    let counts = format!(
+        "{} ({}, {}), {checked}",
+        counted(findings.len(), "problem"),
+        counted(errors, "error"),
+        counted(findings.len() - errors, "warning")
+    );
+    let (text, style) = if errors > 0 {
+        (format!("✖ {counts}"), owo_colors::Style::new().red())
+    } else if findings.is_empty() {
+        let text = format!("✔ no problems, {checked}");
+        (text, owo_colors::Style::new().green())
     } else {
-        format!(
-            "✖ {} problems ({errors} errors, {warnings} warnings)",
-            findings.len()
-        )
+        (format!("⚠ {counts}"), owo_colors::Style::new().yellow())
     };
-    let summary = match (color, errors > 0, findings.is_empty()) {
-        (true, true, _) => summary.red().bold().to_string(),
-        (true, false, false) => summary.yellow().bold().to_string(),
-        (true, false, true) => summary.green().bold().to_string(),
-        _ => summary,
+    if color {
+        text.style(style.bold()).to_string()
+    } else {
+        text
+    }
+}
+
+/// Writes what was changed, or would be, and the `verify` commands.
+fn write_outcome(out: &mut dyn Write, report: &Report<'_>) -> std::io::Result<()> {
+    let changes = changes(report.plan);
+    let failing = report
+        .findings
+        .iter()
+        .any(|finding| finding.severity == Severity::Error);
+    match (report.outcome, changes) {
+        (Outcome::Lint, _) => Ok(()),
+        (Outcome::Refused, _) => writeln!(out, "nothing written: fix the errors above first"),
+        (Outcome::Preview, None) => writeln!(out, "dry run: nothing to rename"),
+        (Outcome::Written, None) => writeln!(out, "nothing to rename"),
+        (Outcome::Preview, Some(changes)) => {
+            let next = if failing {
+                "--write refuses until the errors are fixed"
+            } else {
+                "apply with --write"
+            };
+            writeln!(out, "dry run: {changes}; {next}")?;
+            write_checks(out, report.checks)
+        }
+        (Outcome::Written, Some(changes)) => {
+            writeln!(out, "wrote {changes}")?;
+            write_verified(out, report)
+        }
+    }
+}
+
+/// The plan in numbers (`3 edits in 2 files, 1 rename`); `None` for an empty plan.
+fn changes(plan: &Plan) -> Option<String> {
+    let edits: usize = plan.edits.values().map(Vec::len).sum();
+    let renames = plan.files.len() + plan.folders.len();
+    let edited = (edits > 0).then(|| {
+        let files = counted(plan.edits.len(), "file");
+        format!("{} in {files}", counted(edits, "edit"))
+    });
+    let moves = (renames > 0).then(|| counted(renames, "rename"));
+    let parts: Vec<String> = edited.into_iter().chain(moves).collect();
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+/// Writes the commands `--write` would run, and the config files they come from.
+fn write_checks(out: &mut dyn Write, checks: &[Check]) -> std::io::Result<()> {
+    for check in checks {
+        let sources: Vec<String> = check
+            .sources
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect();
+        let sources = sources.join(", ");
+        writeln!(out, "--write then runs: {} ({sources})", check.command)?;
+    }
+    Ok(())
+}
+
+/// Writes how each `verify` command went, and how to undo the rename if one failed.
+fn write_verified(out: &mut dyn Write, report: &Report<'_>) -> std::io::Result<()> {
+    for check in report.verified {
+        let label = if check.ok {
+            "verify ok:"
+        } else {
+            "verify failed:"
+        };
+        writeln!(out, "{label} {}", check.command)?;
+    }
+    if report.verified.iter().all(|check| check.ok) {
+        return Ok(());
+    }
+    let undo = if report.reverse {
+        "lexmorph run --write"
+    } else {
+        "lexmorph run --write --reverse"
     };
-    writeln!(out, "\n{summary}")
+    writeln!(out, "the rename is on disk; undo it with `{undo}`")
 }
 
 /// Writes the unified diff of every edited file.
@@ -151,21 +269,25 @@ fn write_findings(out: &mut dyn Write, findings: &[Finding], color: bool) -> std
 /// # Errors
 ///
 /// Fails only if serialization fails.
-pub fn json(plan: &Plan, findings: &[Finding], verify: &[Verified]) -> serde_json::Result<String> {
+pub fn json(report: &Report<'_>) -> serde_json::Result<String> {
     #[derive(serde::Serialize)]
     struct Out<'a> {
         findings: &'a [Finding],
+        written: bool,
+        checks: &'a [Check],
         verify: &'a [Verified],
         edits: &'a std::collections::BTreeMap<std::path::PathBuf, Vec<plan::Edit>>,
         files: &'a std::collections::BTreeMap<std::path::PathBuf, std::path::PathBuf>,
         folders: &'a std::collections::BTreeMap<std::path::PathBuf, std::path::PathBuf>,
     }
     let out = Out {
-        findings,
-        verify,
-        edits: &plan.edits,
-        files: &plan.files,
-        folders: &plan.folders,
+        findings: report.findings,
+        written: report.outcome == Outcome::Written,
+        checks: report.checks,
+        verify: report.verified,
+        edits: &report.plan.edits,
+        files: &report.plan.files,
+        folders: &report.plan.folders,
     };
     serde_json::to_string(&out)
 }

@@ -2,7 +2,7 @@
 use crate::language::Language;
 use crate::{Capture, Problem};
 use config::Kind;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use streaming_iterator::StreamingIterator;
 
@@ -42,6 +42,8 @@ pub enum Cut {
     Classes,
     /// `@names`: each identifier in an expression (`{count + 1}`, `@click="add"`).
     Names,
+    /// `@import.crate`: a Rust `use`, unless it reaches this project's own code.
+    Crate,
     /// `@names.format`: each inline argument of a format string (`{count}`, `{count:?}`).
     Format,
 }
@@ -71,6 +73,7 @@ pub fn role(name: &str) -> Option<Role> {
             "names" => (Capture::Name, Cut::Names),
             "names.format" => (Capture::Name, Cut::Format),
             "classes" => (Capture::Class, Cut::Classes),
+            "import.crate" => (Capture::Import, Cut::Crate),
             "import" => (Capture::Import, cut),
             "include" => (Capture::Include, cut),
             "skip" => (Capture::Skip, cut),
@@ -110,6 +113,8 @@ pub struct Collector<'a> {
     pub words: &'a [String],
     /// The config: which language an embedded region names, and how deep regions nest.
     pub config: &'a config::Config,
+    /// The project's own Rust crates, as code names them.
+    pub crates: &'a HashSet<String>,
     /// The winning capture for each range so far.
     pub best: Best,
     /// Embedded regions skipped for syntax errors: (offset, language name).
@@ -153,13 +158,29 @@ impl Collector<'_> {
         }
     }
 
+    /// Whether the Rust path at `range` starts at a crate of the project or a module of this file.
+    fn is_own_crate(&self, range: Range<usize>) -> bool {
+        let path = self.source.get(range).unwrap_or_default();
+        let root = path.split([':', ' ']).next().unwrap_or_default();
+        // ponytail: modules are found by text; `use` paths rooted in a glob import stay imports
+        matches!(root, "crate" | "self" | "super")
+            || self.crates.contains(root)
+            || self.source.split("mod ").skip(1).any(|rest| {
+                rest.strip_prefix(root)
+                    .is_some_and(|rest| rest.starts_with([';', ' ', '{']))
+            })
+    }
+
     /// Records the part of `range` that `cut` selects as `capture`, if it holds a word.
     fn record(&mut self, range: Range<usize>, capture: Capture, cut: Cut, pattern: usize) {
+        if cut == Cut::Crate && self.is_own_crate(range.clone()) {
+            return;
+        }
         let tokens = match cut {
             Cut::Classes => class_tokens(self.source, range),
             Cut::Names => identifier_tokens(self.source, range),
             Cut::Format => format_arguments(self.source, range),
-            Cut::Whole | Cut::Value | Cut::Trim => {
+            Cut::Whole | Cut::Value | Cut::Trim | Cut::Crate => {
                 let token = cut_range(self.source, range, capture, cut);
                 return self.record_token(token, capture, pattern);
             }
@@ -367,7 +388,7 @@ fn cut_range(source: &str, range: Range<usize>, capture: Capture, cut: Cut) -> R
                 || range.clone(),
                 |quoted| range.start + 1..range.start + 1 + quoted.len(),
             ),
-        Cut::Whole | Cut::Classes | Cut::Names | Cut::Format => range,
+        Cut::Whole | Cut::Classes | Cut::Names | Cut::Format | Cut::Crate => range,
     }
 }
 

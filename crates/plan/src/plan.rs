@@ -4,6 +4,7 @@
 
 pub mod apply;
 pub mod collisions;
+pub mod coverage;
 pub mod decide;
 pub mod finding;
 pub mod paths;
@@ -11,7 +12,7 @@ pub mod paths;
 mod testkit;
 
 use crate::decide::{Decision, Table, decide};
-use crate::finding::{Code, Finding, Severity};
+use crate::finding::{Code, Finding};
 use config::{Config, Kind, Rule};
 use rayon::prelude::*;
 use scan::{Capture, File, Occurrence, Problem, Project};
@@ -142,17 +143,9 @@ fn contract_rename(plan: &mut Plan, config: &Config, old: &Path, new: &Path) {
     }
 }
 
-/// Records a warning at `(line, column)`.
-fn warn(plan: &mut Plan, path: &Path, (line, column): (usize, usize), code: Code, message: String) {
-    let severity = Severity::Warning;
-    plan.findings.push(Finding {
-        path: path.to_path_buf(),
-        line,
-        column,
-        severity,
-        code,
-        message,
-    });
+/// Records a finding at `at`, a line and column.
+fn warn(plan: &mut Plan, path: &Path, at: (usize, usize), code: Code, message: String) {
+    plan.findings.push(Finding::new(path, at, code, message));
 }
 
 /// Plans one file: its edits and the findings explaining what it leaves.

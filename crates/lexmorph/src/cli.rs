@@ -49,6 +49,32 @@ pub enum Command {
         #[arg(long)]
         write: bool,
     },
+    /// Create a lexmorph.toml with rules for the files the project has
+    Init {
+        /// Project root
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// The word to replace
+        #[arg(long)]
+        from: String,
+        /// Its replacement
+        #[arg(long)]
+        to: String,
+    },
+    /// Print the config with defaults and extended files merged in, or what it says about FILE
+    Config {
+        /// A file to explain: its language, its rule, and whether it is skipped
+        file: Option<PathBuf>,
+        /// Project root
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+        /// Config file (default: ROOT/lexmorph.toml)
+        #[arg(short, long, env = "LEXMORPH_CONFIG")]
+        config: Option<PathBuf>,
+        /// Output format
+        #[arg(long, value_enum, default_value_t = Format::Pretty, env = "LEXMORPH_FORMAT")]
+        format: Format,
+    },
     /// List supported languages, their files and the kinds they produce
     Languages {
         /// Output format
