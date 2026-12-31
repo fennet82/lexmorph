@@ -128,9 +128,12 @@ fn is_called(scan: &File, name: &str, imported: &Imported) -> bool {
     let after = |occurrence: &Occurrence| {
         let is_use = occurrence.capture == Capture::Name || occurrence.capture == Capture::Import;
         let same = scan.source.get(occurrence.range.clone()) == Some(name);
+        // `item.bla()` and `x::bla()` call something else
+        let before = scan.source.get(..occurrence.range.start)?;
+        let is_member = before.ends_with('.') || before.ends_with("::");
         scan.source
             .get(occurrence.range.end..)
-            .filter(|_| is_use && same)
+            .filter(|_| is_use && same && !is_member)
     };
     let is_rust = scan
         .relative_path

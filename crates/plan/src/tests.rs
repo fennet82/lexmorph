@@ -542,3 +542,32 @@ fn a_function_that_shares_its_path_with_a_module_follows_its_calls() {
         files[1].1.replace("bla()", "hello()")
     );
 }
+
+#[test]
+fn a_method_call_says_nothing_about_an_imported_module() {
+    let app = "pub use core_lib::bla;\npub fn run(item: &core_lib::Item) { item.bla(); core_lib::x::bla() }\n";
+    let files = [
+        ("core/Cargo.toml", "[package]\nname = \"core-lib\"\n"),
+        (
+            "core/src/lib.rs",
+            "pub mod bla;\npub mod x { pub fn bla() {} }\n",
+        ),
+        ("core/src/bla.rs", ""),
+        ("app/src/lib.rs", app),
+    ];
+    let (_dir, project, _, plan) = plan_for(&files, r#"["function"]"#, "[]");
+    assert_eq!(
+        out(&project, &plan, "app/src/lib.rs"),
+        app.replace("bla()", "hello()")
+    );
+}
+
+#[test]
+fn a_python_module_imported_for_its_side_effects_stays() {
+    let main = "from app import bla\nclass Request:\n    def bla(self): return 7\nprint(Request().bla())\n";
+    let files = [("app/bla.py", ""), ("main.py", main)];
+    let (_dir, project, _, plan) = plan_for(&files, r#"["function"]"#, "[]");
+    // the method shares the module's name, so all of this file is left, with warnings
+    assert!(out(&project, &plan, "main.py").starts_with("from app import bla\n"));
+    assert!(codes(&plan).contains(&(1, 17, "import")));
+}
