@@ -119,5 +119,12 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - name: Add the checksums
+        # Lets offline users check an archive they carried across.
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.tar.gz'
+          sha256sum -- *.tar.gz > SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
+
       - name: Publish the release
         run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
