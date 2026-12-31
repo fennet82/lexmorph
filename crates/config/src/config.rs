@@ -9,7 +9,7 @@ use anyhow::Context;
 use languages::Languages;
 use layer::{Layer, RawRule, RawWord};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use words::{Mode, Pair};
 
@@ -91,19 +91,22 @@ impl Kind {
 }
 
 /// One `[files."glob"]` table: what to rename in the files it matches.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Rule {
     /// The glob, as written.
     pub glob: String,
     /// The kinds renamed in these files.
     pub kinds: BTreeSet<Kind>,
     /// Whether the word must be a whole segment or may sit inside one.
+    #[serde(rename = "match")]
     pub mode: Mode,
     /// Shell command run after `--write`; failing it fails the command.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub verify: Option<String>,
     /// The config files that set any part of it, nearest first.
     pub sources: Vec<PathBuf>,
     /// The glob, compiled.
+    #[serde(skip)]
     matcher: globset::GlobMatcher,
 }
 
@@ -116,28 +119,33 @@ impl Rule {
 }
 
 /// A validated `lexmorph.toml`, with every file it extends merged in.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Config {
     /// Every config file read, the main one last; none of them is ever renamed or edited.
     pub sources: Vec<PathBuf>,
-    /// The dictionary, as `from` → `to` word pairs.
-    pub pairs: Vec<Pair>,
     /// Allowed chains and swaps (`bla → hello → cat`), each to be reported as a warning.
+    #[serde(skip)]
     pub chains: Vec<String>,
     /// `allow_chains`.
     pub allow_chains: bool,
-    /// Exact tokens never renamed.
-    pub keep: HashSet<String>,
-    /// The rules, in order; the first match wins.
-    pub rules: Vec<Rule>,
-    /// The `exclude` globs, as written: `default.toml`'s, then the config's.
-    pub exclude_globs: Vec<String>,
-    /// `exclude_globs`, compiled.
-    pub exclude: globset::GlobSet,
-    /// How each language's files are recognized: `default.toml` plus the config's additions.
-    pub languages: Languages,
     /// How many levels of code inside code (`<script>` in HTML in Markdown) are parsed.
     pub max_injection_depth: usize,
+    /// Exact tokens never renamed.
+    pub keep: BTreeSet<String>,
+    /// The `exclude` globs, as written: `default.toml`'s, then the config's.
+    #[serde(rename = "exclude")]
+    pub exclude_globs: Vec<String>,
+    /// `exclude_globs`, compiled.
+    #[serde(skip)]
+    pub exclude: globset::GlobSet,
+    /// The dictionary, as `from` → `to` word pairs.
+    #[serde(rename = "words")]
+    pub pairs: Vec<Pair>,
+    /// The rules, in order; the first match wins.
+    #[serde(rename = "files")]
+    pub rules: Vec<Rule>,
+    /// How each language's files are recognized: `default.toml` plus the config's additions.
+    pub languages: Languages,
 }
 
 /// The rules of a new config, for `lexmorph init`; the words go above them.
@@ -183,7 +191,8 @@ impl Config {
         let merged = files.merge()?;
         anyhow::ensure!(
             !merged.words.is_empty(),
-            "`words` must have at least one entry, here or in a file it extends"
+            "{}`words` must have at least one entry, here or in a file it extends",
+            layer::prefix(sources.last())
         );
         let pairs = dictionary(&merged.words)?;
         let chains = chains(&pairs);
@@ -244,6 +253,13 @@ fn dictionary(words: &[RawWord]) -> anyhow::Result<Vec<Pair>> {
                 word.origin()
             );
         }
+        let pair = word.pair();
+        anyhow::ensure!(
+            pair.from != pair.to,
+            "word {:?} is renamed to itself{}",
+            word.from,
+            word.origin()
+        );
     }
     for (index, earlier) in words.iter().enumerate() {
         for later in words.iter().skip(index + 1) {
@@ -286,8 +302,9 @@ fn rule(glob: String, raw: RawRule, mode: Mode) -> anyhow::Result<Rule> {
         globset::Glob::new(from_root(&glob)).with_context(|| format!("files.{glob:?}"))?;
     let kinds = raw.kinds.with_context(|| {
         format!(
-            "files.{glob:?}: missing `kinds`; list what to rename, or write `kinds = []` to \
-             leave these files alone"
+            "{}files.{glob:?}: missing `kinds`; list what to rename, or write `kinds = []` to \
+             leave these files alone",
+            layer::prefix(raw.sources.first())
         )
     })?;
     Ok(Rule {
@@ -302,9 +319,7 @@ fn rule(glob: String, raw: RawRule, mode: Mode) -> anyhow::Result<Rule> {
 
 /// A glob as matched against root-relative paths: `./src/`, `/src` and `src` are the same.
 fn from_root(glob: &str) -> &str {
-    let glob = glob.strip_prefix("./").unwrap_or(glob);
-    let glob = glob.strip_prefix('/').unwrap_or(glob);
-    glob.strip_suffix('/').unwrap_or(glob)
+    glob.trim_prefix("./").trim_prefix('/').trim_suffix('/')
 }
 
 /// The `exclude` globs, compiled.

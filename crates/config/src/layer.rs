@@ -65,6 +65,12 @@ impl RawWord {
     }
 }
 
+/// `path` as a `path: ` prefix for an error message; nothing for text that is not from a file.
+pub(crate) fn prefix(path: Option<&PathBuf>) -> String {
+    path.filter(|path| !path.as_os_str().is_empty())
+        .map_or_default(|path| format!("{}: ", path.display()))
+}
+
 /// A `[files."glob"]` table as written.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -122,22 +128,25 @@ impl Layer {
     }
 }
 
-/// `own` rules over `base` ones: new globs come first, a repeated one keeps its place in `base`.
+/// `own` rules over `base` ones: a repeated glob keeps its place in `base`.
+///
+/// A new one goes right after the own rule before it, or first: both files' orders are kept.
 fn rules_over(
     own: IndexMap<String, RawRule>,
     mut base: IndexMap<String, RawRule>,
 ) -> IndexMap<String, RawRule> {
-    let mut merged = IndexMap::with_capacity(own.len() + base.len());
+    let mut place = 0;
     for (glob, rule) in own {
-        if let Some(inherited) = base.get_mut(&glob) {
+        if let Some((index, _, inherited)) = base.get_full_mut(&glob) {
             let farther = std::mem::take(inherited);
             *inherited = rule.over(farther);
+            place = index;
         } else {
-            merged.insert(glob, rule);
+            base.shift_insert(place, glob, rule);
         }
+        place += 1;
     }
-    merged.extend(base);
-    merged
+    base
 }
 
 /// The config files of one run, farthest first; each is read once, however often it is extended.

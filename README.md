@@ -217,9 +217,9 @@ $ lexmorph run
 
 ```text
 src/bla/bla.ts
-  1:10  warning  "blaHelper" is not defined in the project; not renamed    external
+  1:10  warning  "blaHelper" comes from a library import; not renamed    external
   1:28  warning  import "bla-lib" contains "bla"; imports are not renamed  import
-  9:22  warning  "blaHelper" is not defined in the project; not renamed    external
+  9:22  warning  "blaHelper" comes from a library import; not renamed    external
 
 renames:
   src/bla → src/hello
@@ -251,7 +251,7 @@ src/hello/hello.ts
 | `lexmorph run [PATH]` | Plans the rename and prints the diff, file moves and findings. Writes nothing. | `1` if there are errors |
 | `lexmorph run --write` | Applies the plan, then runs each rule's `verify` command. Refuses to write while there are errors. | `1` on errors or a failed `verify` |
 | `lexmorph lint [PATH]` | Lists every place that still uses the old word, each as an error. Run it in CI after a rename. | `1` if any are found |
-| `lexmorph lint --fix` | Renames what `lint` found. Refuses if a file would end up with two names merged into one. | `1` on errors |
+| `lexmorph lint --fix` | Renames what `lint` found. Refuses if a new name is already defined or used in the same file. | `1` on errors |
 | `lexmorph config` | Prints the config with the defaults and every extended file merged in, and where each rule comes from. | `0` |
 | `lexmorph config <FILE>` | Says what applies to one file: its language, the rule that wins, the rules it hides, and why it is skipped if it is. | `0` |
 | `lexmorph languages` | Lists the supported languages, the files they match, the kinds they produce and the languages they embed. | `0` |
@@ -351,7 +351,7 @@ The files are merged as if you had written one:
 | Key | How it merges |
 |---|---|
 | `words` | Added up. For the same `from`, the nearer file's `to` wins. |
-| `files."<glob>"` | A new glob is tried before the extended files' globs. The same glob, spelled the same, changes only the keys you set and keeps its place. |
+| `files."<glob>"` | The same glob, spelled the same, changes only the keys you set and keeps its place in the extended file. A new glob goes right after the rule you wrote before it; if there is none, it is tried first. |
 | `keep`, `exclude`, `[languages.…]` | Added up. An extended file's entries can't be removed. |
 | `match`, `allow_chains`, `max_injection_depth` | The nearer file wins. `match` then applies to every rule without its own, extended ones included. |
 
@@ -380,7 +380,7 @@ Extended files may extend others.
 | `selector` | CSS classes and ids, and the matching `class` / `id` / `className` values in markup |
 | `string` | the inside of string literals: off unless you ask, since strings often go over the wire |
 | `comment` | comments |
-| `text` | prose in Markdown and HTML |
+| `text` | prose in Markdown and HTML. In Markdown, links to files follow the files, and URLs are left alone |
 | `file` | file names, and the relative imports that point at them |
 | `folder` | folder names |
 

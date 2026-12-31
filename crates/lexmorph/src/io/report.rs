@@ -139,15 +139,19 @@ fn changes(plan: &Plan) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(", "))
 }
 
+/// Paths as a comma-separated list.
+pub(crate) fn list(paths: &[std::path::PathBuf]) -> String {
+    let shown: Vec<String> = paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
+    shown.join(", ")
+}
+
 /// Writes the commands `--write` would run, and the config files they come from.
 fn write_checks(out: &mut dyn Write, checks: &[Check]) -> std::io::Result<()> {
     for check in checks {
-        let sources: Vec<String> = check
-            .sources
-            .iter()
-            .map(|path| path.display().to_string())
-            .collect();
-        let sources = sources.join(", ");
+        let sources = list(&check.sources);
         writeln!(out, "--write then runs: {} ({sources})", check.command)?;
     }
     Ok(())

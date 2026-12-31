@@ -107,3 +107,25 @@ pub(crate) fn fixture_round_trip(language: &str, warnings: &[&str]) {
         assert!(out.contains(warning), "missing {warning} in:\n{out}");
     }
 }
+
+/// Creates a config for `files`, renames and undoes; returns the config.
+pub(crate) fn init_and_undo(files: &[(&str, &str)]) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    for (file, text) in files {
+        fs::write(dir.path().join(file), text).unwrap();
+    }
+    let steps: [&[&str]; 3] = [
+        &["init", "--from", "bla", "--to", "hello"],
+        &["run", "--write"],
+        &["run", "--write", "--reverse"],
+    ];
+    for args in steps {
+        let (code, out) = lexmorph(dir.path(), args);
+        assert_eq!(code, 0, "{out}");
+    }
+    let read = |file: &str| fs::read_to_string(dir.path().join(file)).unwrap();
+    for (file, text) in files {
+        assert_eq!(read(file), *text);
+    }
+    read("lexmorph.toml")
+}

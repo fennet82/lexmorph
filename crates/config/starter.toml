@@ -24,9 +24,10 @@ kinds = ["selector", "variable", "function", "comment", "file", "folder"]
 kinds = ["field", "comment"]
 
 [files."**/*.md"]
-kinds = ["text"]
+# `text` is the prose; the other kinds are for code blocks (```ts), to match the code itself.
+kinds = ["text", "function", "type", "variable", "parameter", "field", "label", "comment", "selector"]
 
+[files."**/*.{sql,graphql,proto,tf}"]
 # A rename here changes something outside the repository (a database, an API, stored data),
 # so nothing is renamed until you list kinds, such as ["type", "field"].
-[files."**/*.{sql,graphql,proto,tf}"]
 kinds = []

@@ -13,11 +13,8 @@
 (comment) @text.comment
 (import_statement source: (string (string_fragment) @import))
 (export_statement source: (string (string_fragment) @import))
-(call_expression function: (import) arguments: (arguments . (string (string_fragment) @import)))
-(call_expression function: (identifier) @_f arguments: (arguments . (string (string_fragment) @import))
-  (#eq? @_f "require"))
-(call_expression function: (member_expression) @_f arguments: (arguments . (string (string_fragment) @import))
-  (#match? @_f "^(require|jest|vi)\\."))
+(call_expression function: _ @_f arguments: (arguments . (string (string_fragment) @import))
+  (#match? @_f "^(import|require|require\\.resolve|(jest|vi)\\.(mock|unmock|doMock|doUnmock|dontMock|setMock|requireActual|requireMock|importActual|importMock))$"))
 (new_expression constructor: (identifier) @_f arguments: (arguments . (string (string_fragment) @import))
   (#eq? @_f "URL") (#match? @import "^\\."))
 
@@ -27,11 +24,7 @@
     [(identifier) @external
      (namespace_import (identifier) @external)
      (named_imports (import_specifier alias: (identifier) @external))
-     (named_imports (import_specifier !alias name: (identifier) @external))])
-  source: (string (string_fragment) @external.from)
-  (#not-match? @external.from "^\\."))
-; the library's own name for an aliased import
-(import_statement
-  (import_clause (named_imports (import_specifier name: (identifier) @external alias: (_))))
+     (named_imports (import_specifier !alias name: (identifier) @external))
+     (named_imports (import_specifier name: (identifier) @external.name alias: (_)))])
   source: (string (string_fragment) @external.from)
   (#not-match? @external.from "^\\."))

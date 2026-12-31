@@ -18,4 +18,7 @@
 (import_statement name: (aliased_import name: (dotted_name) @external.from alias: (identifier) @external))
 (import_from_statement module_name: (dotted_name) @external.from name: (dotted_name . (identifier) @external))
 (import_from_statement module_name: (dotted_name) @external.from name: (aliased_import alias: (identifier) @external))
-(import_from_statement module_name: (dotted_name) @external.from name: (aliased_import name: (dotted_name . (identifier) @external)))
+(import_from_statement module_name: (dotted_name) @external.from name: (aliased_import name: (dotted_name . (identifier) @external.name)))
+; an imported name can be a module, which keeps its file's name
+(import_from_statement module_name: (_) @external.from name: (dotted_name . (identifier) @import.bound))
+(import_from_statement module_name: (_) @external.from name: (aliased_import name: (dotted_name . (identifier) @import.module)))

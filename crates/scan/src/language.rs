@@ -174,6 +174,7 @@ pub fn kinds(language: Language) -> BTreeSet<Kind> {
             | Role::InjectLanguage
             | Role::External
             | Role::ExternalFrom
+            | Role::Imported(_)
             | Role::Helper => None,
         })
         .collect()
@@ -195,6 +196,7 @@ pub fn injects(language: Language) -> BTreeSet<&'static str> {
             | Role::InjectLanguage
             | Role::External
             | Role::ExternalFrom
+            | Role::Imported(_)
             | Role::Helper => None,
         })
         .collect()

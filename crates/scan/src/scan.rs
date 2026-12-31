@@ -4,8 +4,10 @@
 
 pub mod capture;
 pub mod language;
+pub mod links;
 pub mod walk;
 
+use capture::{Imported, Origin};
 use config::{Config, Kind};
 use std::collections::HashSet;
 use std::ops::Range;
@@ -69,6 +71,8 @@ pub struct File {
     pub skipped: Vec<(usize, &'static str)>,
     /// Names bound by a library import, such as `chart` or `np`: name → module.
     pub externals: std::collections::BTreeMap<String, String>,
+    /// Names in imports that may have to be left alone.
+    imported: Vec<Imported>,
     /// Byte offsets of line starts, computed on first use.
     lines: std::sync::OnceLock<Vec<usize>>,
 }
@@ -150,6 +154,7 @@ fn scan_file(
         problem: None,
         skipped: Vec::new(),
         externals: std::collections::BTreeMap::new(),
+        imported: Vec::new(),
         lines: std::sync::OnceLock::default(),
     };
     let Some(language) = language::Language::from_path(&config.languages, relative_path) else {
@@ -181,6 +186,7 @@ fn scan_file(
         best: capture::Best::default(),
         skipped: Vec::new(),
         externals: std::collections::BTreeMap::new(),
+        imported: Vec::new(),
     };
     if let Err(problem) = collector.collect(language, None, 0) {
         scanned.problem = Some(problem);
@@ -189,6 +195,7 @@ fn scan_file(
     let (best, skipped) = (collector.best, collector.skipped);
     scanned.skipped = skipped;
     scanned.externals = collector.externals;
+    scanned.imported = collector.imported;
     let mut occurrences: Vec<Occurrence> = best
         .into_iter()
         .map(|(range, (capture, _))| Occurrence { range, capture })
@@ -252,8 +259,19 @@ pub fn project(root: &Path, config: &Config) -> Project {
         })
         .collect();
     let modules = project_modules(root, &files);
+    let submodules = submodules(&files);
     let mut scans = scans;
     for scan in &mut scans {
+        for imported in std::mem::take(&mut scan.imported) {
+            let is_import = if imported.origin == Origin::Library {
+                !is_project_module(&imported.module, &modules)
+            } else {
+                is_submodule(&imported, &scan.source, &submodules, &crates)
+            };
+            if is_import {
+                leave_import(scan, &imported);
+            }
+        }
         scan.externals
             .retain(|_, module| !is_project_module(module, &modules));
     }
@@ -285,6 +303,72 @@ fn own_crates(root: &Path, files: &[(PathBuf, Option<usize>)]) -> HashSet<String
                 .collect::<Vec<_>>()
         })
         .collect()
+}
+
+/// Python and Rust modules, as (parent folder, name): what `from parent import name` can mean.
+fn submodules(files: &[(PathBuf, Option<usize>)]) -> HashSet<(&str, &str)> {
+    /// The file or folder name of `path`, without an extension.
+    fn name(path: &Path) -> Option<&str> {
+        path.file_stem()?.to_str()
+    }
+    files
+        .iter()
+        .filter(|(path, _)| {
+            path.extension()
+                .is_some_and(|extension| extension == "py" || extension == "rs")
+        })
+        .flat_map(|(path, _)| path.ancestors())
+        .filter_map(|path| {
+            Some((
+                path.parent().and_then(name).unwrap_or_default(),
+                name(path)?,
+            ))
+        })
+        .collect()
+}
+
+/// Whether `imported` names one of the project's `submodules`.
+fn is_submodule(
+    imported: &Imported,
+    source: &str,
+    submodules: &HashSet<(&str, &str)>,
+    crates: &HashSet<String>,
+) -> bool {
+    let name = source.get(imported.range.clone()).unwrap_or_default();
+    let parent = imported
+        .module
+        .rsplit(['.', ':'])
+        .next()
+        .unwrap_or_default();
+    // these say nothing about the folder's name
+    let anywhere = matches!(parent, "" | "crate" | "self" | "super") || crates.contains(parent);
+    if anywhere {
+        submodules.iter().any(|(_, module)| *module == name)
+    } else {
+        submodules.contains(&(parent, name))
+    }
+}
+
+/// Marks `imported` as an import, never renamed; for a bound name, its uses in the file too.
+fn leave_import(scan: &mut File, imported: &Imported) {
+    let File {
+        source,
+        occurrences,
+        ..
+    } = scan;
+    let name = source.get(imported.range.clone());
+    for occurrence in occurrences {
+        let is_use = imported.origin == Origin::Bound
+            && matches!(occurrence.capture, Capture::Def(_) | Capture::Name)
+            && source.get(occurrence.range.clone()) == name
+            // `self.bla` is another name
+            && !source
+                .get(..occurrence.range.start)
+                .is_some_and(|before| before.ends_with('.'));
+        if occurrence.range == imported.range || is_use {
+            occurrence.capture = Capture::Import;
+        }
+    }
 }
 
 /// Names an import can use to reach the project: folders, file stems, the `package.json` name.

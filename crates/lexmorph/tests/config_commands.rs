@@ -164,14 +164,29 @@ fn config_explains_a_file() {
     let config = format!(
         "exclude = [\"old/\"]\n{WORDS}[files.\"**/*.ts\"]\nkinds = [\"variable\"]\n[files.\"**/*\"]\nkinds = []\n"
     );
-    let files = [("lexmorph.toml", config.as_str()), ("src/a.ts", "")];
+    let files = [
+        ("lexmorph.toml", config.as_str()),
+        ("src/a.ts", ""),
+        ("ignored.ts", ""),
+        (".gitignore", "ignored.ts"),
+    ];
     let dir = project("x", "y", "[]", &files);
+    let absolute = dir.path().join("src/a.ts");
+    let (_, out) = lexmorph(dir.path(), &["config", absolute.to_str().unwrap()]);
+    assert!(
+        out.starts_with("src/a.ts\n") && !out.contains("skipped"),
+        "{out}"
+    );
     let cases = [
         ("./src/a.ts", "files.\"**/*.ts\" (lexmorph.toml)"),
         ("src/a.ts", "language  typescript"),
         ("src/a.ts", "shadowed  files.\"**/*\""),
         ("old/a.ts", "skipped   exclude \"old/\""),
         ("lexmorph.toml", "skipped   a config file"),
+        ("src/../src/a.ts", "files.\"**/*.ts\" (lexmorph.toml)"),
+        ("nope.ts", "not found"),
+        ("ignored.ts", "skipped   ignored by git"),
+        ("../x.ts", "skipped   outside the project"),
     ];
     for (file, expected) in cases {
         let (code, out) = lexmorph(dir.path(), &["config", file]);
@@ -181,4 +196,13 @@ fn config_explains_a_file() {
     let (_, out) = lexmorph(dir.path(), &["config", "src/a.ts", "--format", "json"]);
     let json: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(json["rule"]["kinds"][0], "variable");
+}
+
+#[test]
+fn an_init_config_can_be_undone_and_explains_its_rules() {
+    let docs = "# Bla\n\n```ts\nconst blaId = 1;\n```\n";
+    let config = init_and_undo(&[("a.ts", "export const blaId = 1;\n"), ("R.md", docs)]);
+    assert!(!config.contains("outside the repository"), "{config}");
+    let config = init_and_undo(&[("a.sql", "select bla;\n")]);
+    assert!(config.contains("outside the repository"), "{config}");
 }

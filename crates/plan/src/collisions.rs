@@ -160,7 +160,42 @@ fn merges_in(scan: &scan::File, plan: &Plan, untouched: Untouched) -> Vec<Findin
             ),
         ));
     }
+    if untouched == Untouched::Included {
+        out.extend(merges_into_used(scan, plan, &owners));
+    }
     out
+}
+
+/// Errors for names the file only uses, such as imported ones, that a definition would now shadow.
+fn merges_into_used(
+    scan: &scan::File,
+    plan: &Plan,
+    owners: &HashMap<(bool, String), &str>,
+) -> Vec<Finding> {
+    scan.occurrences
+        .iter()
+        .filter(|occurrence| occurrence.capture == Capture::Name)
+        .filter(|occurrence| edits_in(plan, scan, &occurrence.range).is_empty())
+        // `x.hello` is a member, which a local name cannot shadow
+        .filter(|occurrence| {
+            !scan
+                .source
+                .get(..occurrence.range.start)
+                .is_some_and(|before| before.ends_with('.'))
+        })
+        .filter_map(|occurrence| {
+            let name = scan.source.get(occurrence.range.clone())?;
+            let old = owners.get(&(false, name.to_owned()))?;
+            (*old != name).then(|| {
+                let message = format!(
+                    "\"{old}\" would become \"{name}\", which this file already uses; add one to \
+                     keep or rename it"
+                );
+                let at = scan.line_column(occurrence.range.start);
+                Finding::new(&scan.relative_path, at, Code::Collision, message)
+            })
+        })
+        .collect()
 }
 
 /// Errors for file and folder renames whose new path already exists and is not moved away.
@@ -269,6 +304,16 @@ mod tests {
                 .iter()
                 .any(|finding| finding.code == "collision")
         );
+    }
+    #[test]
+    fn a_name_the_file_only_uses_can_be_merged_into() {
+        let source = "import { hello } from \"./b\";\nconst bla = 1;\nfoo.hello(bla + hello);\n";
+        let (_dir, project, _, plan) = plan_for(&[("a.ts", source)], r#"["variable"]"#, "[]");
+        let lines: Vec<usize> = merges(&project, &plan, Untouched::Included)
+            .iter()
+            .map(|finding| finding.line)
+            .collect();
+        assert_eq!(lines, [1, 3]);
     }
     #[test]
     fn collision_with_disabled_kind_target() {

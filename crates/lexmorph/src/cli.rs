@@ -63,7 +63,7 @@ pub enum Command {
     },
     /// Print the config with defaults and extended files merged in, or what it says about FILE
     Config {
-        /// A file to explain: its language, its rule, and whether it is skipped
+        /// A file to explain (relative to ROOT): its language, its rule, whether it is skipped
         file: Option<PathBuf>,
         /// Project root
         #[arg(long, default_value = ".")]

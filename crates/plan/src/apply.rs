@@ -27,6 +27,21 @@ fn at(path: &Path, error: &Error) -> Error {
     Error::new(error.kind(), format!("{}: {error}", path.display()))
 }
 
+/// [`at`], saying what to do when `path` is a file an interrupted run left behind.
+fn taken(path: &Path, error: &Error) -> Error {
+    let shown = path.display().to_string();
+    let advice = if error.kind() != ErrorKind::AlreadyExists {
+        return at(path, error);
+    } else if shown.ends_with(STAGED) {
+        "left by an interrupted run; delete it and run again"
+    } else if shown.ends_with(ORIGINAL) {
+        "holds the original text from an interrupted run; restore or delete it, then run again"
+    } else {
+        return at(path, error);
+    };
+    Error::new(error.kind(), format!("{shown}: {advice}"))
+}
+
 /// Writes the edits and renames files and folders: all of it, or nothing.
 ///
 /// New text is staged beside each file, then every original is set aside, then everything
@@ -37,20 +52,24 @@ fn at(path: &Path, error: &Error) -> Error {
 ///
 /// Fails when a file cannot be written or moved, when a path it needs is taken, or when a file
 /// changed on disk since it was scanned. The project is then as it was, unless the error says
-/// that a file could not be restored.
+/// that a file could not be restored, or that only the cleanup failed.
 pub fn write(project: &Project, plan: &Plan) -> Result<()> {
     let mut journal = Journal::default();
     if let Err(error) = place(project, plan, &mut journal) {
-        let error = journal.undo(error);
-        for new in plan.folders.values().rev() {
-            // a folder left empty by the undo is only clutter
-            let _cleanup: Result<()> = fs::remove_dir(project.root.join(new));
-        }
-        return Err(error);
+        return Err(journal.undo(error));
     }
-    for path in plan.edits.keys() {
-        let original = beside(&project.root.join(path), ORIGINAL);
-        fs::remove_file(&original).map_err(|error| at(&original, &error))?;
+    let leftovers: Vec<String> = plan
+        .edits
+        .keys()
+        .map(|path| beside(&project.root.join(path), ORIGINAL))
+        .filter(|original| fs::remove_file(original).is_err())
+        .map(|original| original.display().to_string())
+        .collect();
+    if !leftovers.is_empty() {
+        return Err(Error::other(format!(
+            "the rename is done, but the old text could not be deleted: {}",
+            leftovers.join(", ")
+        )));
     }
     // deepest first; a dir that still holds files (out of scope or ignored) stays
     for old in plan.folders.keys().rev() {
@@ -76,7 +95,7 @@ fn place(project: &Project, plan: &Plan, journal: &mut Journal) -> Result<()> {
     for path in touched {
         let new = project.root.join(plan.files.get(path).unwrap_or(path));
         if let Some(parent) = new.parent() {
-            fs::create_dir_all(parent).map_err(|error| at(parent, &error))?;
+            journal.create_folder(parent)?;
         }
         let suffix = if plan.edits.contains_key(path) {
             STAGED
@@ -106,6 +125,8 @@ fn check_unchanged(project: &Project, path: &Path, original: &Path) -> Result<()
 struct Journal {
     /// Staged files written.
     staged: Vec<PathBuf>,
+    /// Folders created, outermost first.
+    folders: Vec<PathBuf>,
     /// Renames done, as (from, to).
     renames: Vec<(PathBuf, PathBuf)>,
 }
@@ -119,17 +140,30 @@ impl Journal {
         let target = project.root.join(path);
         let staged = beside(&target, STAGED);
         // `create_new` never opens what is already there, so a planted symlink is not followed
-        let mut file = fs::File::create_new(&staged).map_err(|error| at(&staged, &error))?;
+        let mut file = fs::File::create_new(&staged).map_err(|error| taken(&staged, &error))?;
         self.staged.push(staged.clone());
         file.write_all(apply_edits(&scan.source, edits).as_bytes())
             .and_then(|()| file.set_permissions(fs::metadata(&target)?.permissions()))
             .map_err(|error| at(&staged, &error))
     }
 
+    /// Creates `folder` and the missing folders above it.
+    fn create_folder(&mut self, folder: &Path) -> Result<()> {
+        let missing: Vec<&Path> = folder
+            .ancestors()
+            .take_while(|ancestor| !ancestor.exists())
+            .collect();
+        for new in missing.into_iter().rev() {
+            fs::create_dir_all(new).map_err(|error| at(new, &error))?;
+            self.folders.push(new.to_path_buf());
+        }
+        Ok(())
+    }
+
     /// Renames `from` to `to`, refusing to replace anything already there.
     fn rename(&mut self, from: &Path, to: &Path) -> Result<()> {
         if to.symlink_metadata().is_ok() {
-            return Err(at(to, &Error::from(ErrorKind::AlreadyExists)));
+            return Err(taken(to, &Error::from(ErrorKind::AlreadyExists)));
         }
         fs::rename(from, to).map_err(|error| at(from, &error))?;
         self.renames.push((from.to_path_buf(), to.to_path_buf()));
@@ -148,6 +182,10 @@ impl Journal {
         for staged in &self.staged {
             // the original is back in place; a staged copy left behind is only clutter
             let _cleanup: Result<()> = fs::remove_file(staged);
+        }
+        for folder in self.folders.iter().rev() {
+            // one that is not empty holds something another program put there
+            let _cleanup: Result<()> = fs::remove_dir(folder);
         }
         if stuck.is_empty() {
             return error;
@@ -266,5 +304,35 @@ mod tests {
             (files[0].1, saved)
         );
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn an_undone_write_leaves_no_folders() {
+        let files = [("bla/deep/a.ts", ""), ("bla/deep/bla.ts", "")];
+        let (dir, project, _, mut plan) = plan_for(&files, r#"["file", "folder"]"#, "[]");
+        // too long for any file system, so only the last step fails
+        let long = PathBuf::from("hello/deep").join("x".repeat(300));
+        plan.files.insert(PathBuf::from("bla/deep/bla.ts"), long);
+        write(&project, &plan).unwrap_err();
+        let left: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["bla"]);
+        assert_eq!(
+            fs::read_dir(dir.path().join("bla/deep")).unwrap().count(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_leftover_of_an_interrupted_run_is_explained() {
+        let files = [("a.ts", "const bla = 1;\n")];
+        for (suffix, expected) in [(STAGED, "delete it"), (ORIGINAL, "holds the original")] {
+            let (dir, project, _, plan) = plan_for(&files, r#"["variable"]"#, "[]");
+            fs::write(dir.path().join(format!("a.ts{suffix}")), "").unwrap();
+            let error = write(&project, &plan).unwrap_err().to_string();
+            assert!(error.contains(expected), "{error}");
+        }
     }
 }

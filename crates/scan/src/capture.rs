@@ -23,10 +23,34 @@ pub enum Role {
     InjectLanguage,
     /// `@external`: a name bound by a library import; members reached through it are left.
     External,
-    /// `@external.from`: the module the `@external` name is imported from.
+    /// `@external.name`, `@import.module`, `@import.bound`: see [`Origin`].
+    Imported(Origin),
+    /// `@external.from`: the module such a name is imported from.
     ExternalFrom,
     /// `@_helper`: used only by predicates.
     Helper,
+}
+
+/// When an imported name must be left alone, as its definition is not renamed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// `@external.name`: a library's own name for an aliased import, if it is from a library.
+    Library,
+    /// `@import.module`: a name that may be a module of the project.
+    Module,
+    /// `@import.bound`: the same, and the rest of the file uses it by this name.
+    Bound,
+}
+
+/// A name in an import that holds a dictionary word; whether to leave it takes the whole project.
+#[derive(Clone, Debug)]
+pub struct Imported {
+    /// Byte range of the name.
+    pub range: Range<usize>,
+    /// The module it is imported from.
+    pub module: String,
+    /// When to leave it alone.
+    pub origin: Origin,
 }
 
 /// Which part of a captured range is the occurrence.
@@ -46,6 +70,8 @@ pub enum Cut {
     Crate,
     /// `@names.format`: each inline argument of a format string (`{count}`, `{count:?}`).
     Format,
+    /// `@include.links`: each link to a file in Markdown text; URLs are skipped.
+    Links,
 }
 
 /// Parses a query capture name; `None` for a name lexmorph does not know (a query bug).
@@ -76,7 +102,11 @@ pub fn role(name: &str) -> Option<Role> {
             "import.crate" => (Capture::Import, Cut::Crate),
             "import" => (Capture::Import, cut),
             "include" => (Capture::Include, cut),
+            "include.links" => (Capture::Include, Cut::Links),
             "skip" => (Capture::Skip, cut),
+            "external.name" => return Some(Role::Imported(Origin::Library)),
+            "import.module" => return Some(Role::Imported(Origin::Module)),
+            "import.bound" => return Some(Role::Imported(Origin::Bound)),
             "external" => return Some(Role::External),
             "external.from" => return Some(Role::ExternalFrom),
             _ => return None,
@@ -121,6 +151,8 @@ pub struct Collector<'a> {
     pub skipped: Vec<(usize, &'static str)>,
     /// Names bound by non-relative imports, recorded whether or not they hold a word: name → module.
     pub externals: std::collections::BTreeMap<String, String>,
+    /// Names in imports that may have to be left alone.
+    pub imported: Vec<Imported>,
 }
 
 impl std::fmt::Debug for Collector<'_> {
@@ -173,13 +205,20 @@ impl Collector<'_> {
 
     /// Records the part of `range` that `cut` selects as `capture`, if it holds a word.
     fn record(&mut self, range: Range<usize>, capture: Capture, cut: Cut, pattern: usize) {
-        if cut == Cut::Crate && self.is_own_crate(range.clone()) {
+        if !self.has_word(range.clone()) || cut == Cut::Crate && self.is_own_crate(range.clone()) {
+            return;
+        }
+        if cut == Cut::Links {
+            for (link, link_capture) in crate::links::find(self.source, range) {
+                self.record_token(link, link_capture, pattern);
+            }
             return;
         }
         let tokens = match cut {
             Cut::Classes => class_tokens(self.source, range),
             Cut::Names => identifier_tokens(self.source, range),
             Cut::Format => format_arguments(self.source, range),
+            Cut::Links => Vec::new(),
             Cut::Whole | Cut::Value | Cut::Trim | Cut::Crate => {
                 let token = cut_range(self.source, range, capture, cut);
                 return self.record_token(token, capture, pattern);
@@ -207,17 +246,28 @@ impl Collector<'_> {
         let range = node_capture.node.byte_range();
         match roles.get(node_capture.index as usize).copied().flatten()? {
             Role::Helper | Role::InjectLanguage | Role::ExternalFrom => None,
+            Role::Record(_, Cut::Format) if !is_format_string(self.source, node_capture.node) => {
+                None
+            }
             Role::Record(capture, cut) => {
                 self.record(range, capture, cut, matched.pattern_index);
                 None
             }
             Role::External => {
-                let module = sibling(self.source, matched, roles, |role| {
-                    matches!(role, Role::ExternalFrom)
-                });
                 let name = self.source.get(range)?;
                 self.externals
-                    .insert(name.to_owned(), module.unwrap_or_default().to_owned());
+                    .insert(name.to_owned(), import_source(self.source, matched, roles));
+                None
+            }
+            Role::Imported(origin) => {
+                if self.has_word(range.clone()) {
+                    let module = import_source(self.source, matched, roles);
+                    self.imported.push(Imported {
+                        range,
+                        module,
+                        origin,
+                    });
+                }
                 None
             }
             Role::Inject(child_language) => Some(child_language),
@@ -360,16 +410,80 @@ fn identifier_tokens(source: &str, range: Range<usize>) -> Vec<Range<usize>> {
     })
 }
 
-/// The names inline format arguments use: `bla` in `{bla}` and `{bla:?}`, not in `{{bla}}`.
+/// Rust's formatting macros, with how many arguments come before the format string.
+const FORMAT_MACROS: &[(&str, usize)] = &[
+    ("print", 0),
+    ("println", 0),
+    ("eprint", 0),
+    ("eprintln", 0),
+    ("format", 0),
+    ("format_args", 0),
+    ("panic", 0),
+    ("todo", 0),
+    ("unimplemented", 0),
+    ("unreachable", 0),
+    ("trace", 0),
+    ("debug", 0),
+    ("info", 0),
+    ("warn", 0),
+    ("error", 0),
+    ("anyhow", 0),
+    ("bail", 0),
+    ("write", 1),
+    ("writeln", 1),
+    ("assert", 1),
+    ("debug_assert", 1),
+    ("ensure", 1),
+    ("assert_eq", 2),
+    ("assert_ne", 2),
+    ("debug_assert_eq", 2),
+    ("debug_assert_ne", 2),
+];
+
+/// Whether the Rust string `content` is where its macro takes the format string.
+fn is_format_string(source: &str, content: tree_sitter::Node<'_>) -> bool {
+    let place = || {
+        let literal = content.parent()?;
+        let arguments = literal.parent()?;
+        let name = arguments.parent()?.child_by_field_name("macro")?;
+        let name = source.get(name.byte_range())?.rsplit("::").next()?;
+        let (_, position) = FORMAT_MACROS.iter().find(|(known, _)| *known == name)?;
+        let commas = |range: Range<usize>| Some(source.get(range)?.matches(',').count());
+        let before = arguments.start_byte() + 1..literal.start_byte();
+        // `info!(target: "x", "{bla}")`
+        let target = usize::from(source.get(before.clone())?.starts_with("target:"));
+        let mut cursor = arguments.walk();
+        // commas inside a string or a nested call separate nothing here
+        let nested: usize = arguments
+            .named_children(&mut cursor)
+            .take_while(|child| child.end_byte() <= literal.start_byte())
+            .filter_map(|child| commas(child.byte_range()))
+            .sum();
+        Some(commas(before)? == position + target + nested)
+    };
+    place().unwrap_or_default()
+}
+
+/// The names inline format arguments use: `bla` in `{bla}`, `{bla:?}` and `{x:bla$}`.
 fn format_arguments(source: &str, range: Range<usize>) -> Vec<Range<usize>> {
     identifier_tokens(source, range.clone())
         .into_iter()
+        .map(|name| {
+            let is_width = source
+                .get(name.clone())
+                .is_some_and(|text| text.ends_with('$'));
+            name.start..name.end - usize::from(is_width)
+        })
         .filter(|name| {
             let before = source.get(range.start..name.start).unwrap_or_default();
             let after = source.get(name.end..range.end).unwrap_or_default();
             // `{{` is an escaped brace, so an odd run of them opens an argument
             let braces = before.len() - before.trim_end_matches('{').len();
-            braces % 2 == 1 && after.starts_with(['}', ':'])
+            let in_spec = before
+                .rsplit(['{', '}'])
+                .next()
+                .is_some_and(|spec| spec.contains(':'));
+            braces % 2 == 1 && after.starts_with(['}', ':']) || in_spec && after.starts_with('$')
         })
         .collect()
 }
@@ -388,8 +502,21 @@ fn cut_range(source: &str, range: Range<usize>, capture: Capture, cut: Cut) -> R
                 || range.clone(),
                 |quoted| range.start + 1..range.start + 1 + quoted.len(),
             ),
-        Cut::Whole | Cut::Classes | Cut::Names | Cut::Format | Cut::Crate => range,
+        Cut::Whole | Cut::Classes | Cut::Names | Cut::Format | Cut::Crate | Cut::Links => range,
     }
+}
+
+/// The module `matched`, an import, names in `@external.from`.
+fn import_source(
+    source: &str,
+    matched: &tree_sitter::QueryMatch<'_, '_>,
+    roles: &[Option<Role>],
+) -> String {
+    sibling(source, matched, roles, |role| {
+        matches!(role, Role::ExternalFrom)
+    })
+    .unwrap_or_default()
+    .to_owned()
 }
 
 /// The text of the capture in `matched` whose role is `wanted`, if there is one.
