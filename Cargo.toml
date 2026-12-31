@@ -161,7 +161,7 @@ allow_attributes = "deny"
 wildcard_enum_match_arm = "deny"
 # docs on private items too
 missing_docs_in_private_items = "deny"
-# one module style: foo/mod.rs
+# one module style: foo.rs + foo/
 mod_module_files = "deny"
 min_ident_chars = "deny"
 # smaller, clearer code

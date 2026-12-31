@@ -229,9 +229,9 @@ renames:
 The warnings show judgement, not failure. `blaHelper` and `bla-lib` belong to a library, so
 renaming them would break the build.
 
-**4. Apply.** `lexmorph run --write` writes the change. Every edited file is written to a staged
-copy first, so if writing fails, no file has changed. Then files and folders move. Afterwards the
-tree is:
+**4. Apply.** `lexmorph run --write` writes the change, all of it or nothing: if a file can't be
+written or moved, or you saved one while lexmorph was running, every step already done is undone
+and the error names the file. Afterwards the tree is:
 
 ```text
 src/main.ts
@@ -247,7 +247,7 @@ src/hello/hello.ts
 | `lexmorph run [PATH]` | Plans the rename and prints the diff, file moves and findings. Writes nothing. | `1` if there are errors |
 | `lexmorph run --write` | Applies the plan, then runs each rule's `verify` command. Refuses to write while there are errors. | `1` on errors or a failed `verify` |
 | `lexmorph lint [PATH]` | Lists every place that still uses the old word, each as an error. Run it in CI after a rename. | `1` if any are found |
-| `lexmorph lint --fix` | Renames what `lint` found. | `1` on errors |
+| `lexmorph lint --fix` | Renames what `lint` found. Refuses if a file would end up with two names merged into one. | `1` on errors |
 | `lexmorph languages` | Lists the supported languages, the files they match, the kinds they produce and the languages they embed. | `0` |
 
 `PATH` defaults to the current directory.
@@ -256,7 +256,7 @@ src/hello/hello.ts
 - `--reverse` uses the dictionary backwards (`to` → `from`).
 - `--format json` prints one JSON object instead of the text report (also for `languages`).
 - The environment variables `LEXMORPH_CONFIG` and `LEXMORPH_FORMAT` set the same options.
-- Exit code `2` means the config or the command line is invalid; the reason goes to stderr.
+- Exit code `2` means the config or the command line is invalid, or `PATH` is not a folder; the reason goes to stderr.
 - Reports go to stdout and `verify` output to stderr, so `lexmorph run --format json | jq`
   always gets clean JSON.
 
@@ -308,9 +308,9 @@ kinds = ["selector", "variable", "file"]
 
 | Key | Meaning |
 |---|---|
-| `words` | Required. `from` and `to` are ASCII letters and digits; a space separates the words of a multi-word term. Each `from` may appear once, and no two `from` words may share a `to`: `--reverse` could not undo either. |
+| `words` | Required. `from` and `to` are ASCII letters and digits; a space separates the words of a multi-word term. When two terms match the same place, the longer one wins, whatever their order. Each `from` may appear once, and no two `from` words may share a `to`: `--reverse` could not undo either. |
 | `keep` | Exact tokens that are never renamed. This is also how you accept a collision on purpose. |
-| `exclude` | Extra globs to skip. `.gitignore` is respected too, even outside git. |
+| `exclude` | Extra globs to skip, from the project root: `migrations/` skips only the top-level folder, `**/migrations` skips every one. `.gitignore` is respected too, even outside git. |
 | `allow_chains` | Lets a word be both renamed and a rename target: a chain (`bla` → `hello`, `hello` → `cat`) or a swap (`bla` ↔ `hello`). Each word is renamed once, in one pass, and each chain is reported as a warning. Off by default, which rejects the config. |
 | `match` | `segment` (the default) renames whole parts of an identifier: `getBlaById` yes, `tabla` no (reported as `possible`). `substring` renames inside words too. Set it at the top for every rule, or inside one rule. |
 | `files."<glob>"` | A rule. `kinds` says what may be renamed in these files (see below). |
@@ -351,7 +351,7 @@ together.
 
 | Code | Meaning | What to do |
 |---|---|---|
-| `collision` | The new name already exists (`hello` is defined somewhere), or two renames would produce the same name. | Rename the existing one by hand first, or add it to `keep`. |
+| `collision` | The new name already exists (`hello` is defined somewhere), or two names in one file would become the same name (`user_id` and `userId` → `account`). | Rename the existing one by hand first, or add it to `keep`. |
 | `target-exists` | A file or folder rename would overwrite an existing path. | Move it out of the way first. |
 
 **Warnings** are places lexmorph deliberately left alone. Read them: each is a judgement call
@@ -360,7 +360,7 @@ you may want to make differently.
 | Code | Meaning |
 |---|---|
 | `external` | The name isn't defined anywhere in the project, so it comes from a library. Also used for a member reached through a library import (`chart.options.blaCount` after `import { chart } from "chart-lib"`), and for a `class="…"` token no stylesheet defines. |
-| `import` | A package import contains the word. Only relative imports (`./bla`) are rewritten, and only when their target moves. |
+| `import` | A package import contains the word. Only relative imports (`./bla`, also in `require()`, `import()` and `jest.mock()`) are rewritten, and only when their target moves. |
 | `not-enabled` | The name is renamed elsewhere, but its kind is off in this file; or a string exactly equals a renamed name (`getElementById("bla-card")`). Leaving it usually breaks something: enable the kind or fix it by hand. |
 | `ambiguous` | The name is defined as several kinds and only some are enabled. |
 | `possible` | The word sits inside another word (`tabla`). Set `match = "substring"` to rename those. |

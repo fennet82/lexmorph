@@ -195,17 +195,20 @@ pattern adds a test that failed first.
 | `@name` | a use of a name, renamed when its definition is |
 | `@name.value` | same, for `--flag=name` (only the part after `=`) |
 | `@names` | an expression; every identifier inside is a `@name` |
+| `@names.format` | a format string; every inline argument (`{name}`, `{name:?}`) is a `@name` |
 | `@classes` | class/id tokens; resolve only against `selector` definitions |
 | `@text.<kind>` | comment or string text, renamed when that kind is enabled |
 | `@import` | a module import: flagged, never renamed |
 | `@include` | a relative file reference: rewritten when the file is renamed |
 | `@skip` | suppresses every other capture of the same range (dependency names) |
 | `@external` | a name bound by a library import; a `@name` reached through it (`np.x`) is left with a warning. TS, JS and Python so far |
+| `@external.from` | the module an `@external` name comes from; one inside the project is not external |
 | `.trim` suffix | strips leading sigils (`@ivar`, `:symbol`) |
 | `@inject.<lang>`, `@inject.content` + `@inject.lang` | parse the region as another language |
 | `@_x` | predicate helper; ignored |
 
 Overlaps: Skip > Def > Import/Include > Name/Class > Text; between equals the earlier pattern wins.
+Text around a name inside it (`"bla {bla}"`) stays text, in pieces.
 
 ---
 
