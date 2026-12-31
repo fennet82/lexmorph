@@ -94,26 +94,27 @@ Nothing extra is needed on the offline side. The Linux builds are statically lin
 on any distribution, and lexmorph never reaches the network.
 
 1. On a connected machine, download the archive for the *target* machine's platform (see the
-   table above) and record its checksum:
+   table above) and `SHA256SUMS` from the same release (from v3.0.0 on), and check it:
 
    ```sh
-   sha256sum lexmorph-vX.Y.Z-x86_64-unknown-linux-musl.tar.gz > lexmorph.sha256
+   sha256sum -c --ignore-missing SHA256SUMS
    ```
 
 2. Move both files across with whatever your site allows: removable media, a transfer
    gateway, an internal artifact store.
 
-3. On the air-gapped machine, check the archive arrived intact, then install it:
+3. On the air-gapped machine, check the archive again, then install it:
 
    ```sh
-   sha256sum -c lexmorph.sha256
+   sha256sum -c --ignore-missing SHA256SUMS
    tar -xzf lexmorph-vX.Y.Z-x86_64-unknown-linux-musl.tar.gz
    sudo mv lexmorph /usr/local/bin/      # or ~/.local/bin, no root needed
    ```
 
 If your site requires building from source, vendor the dependencies on the connected side.
-The offline machine then needs only the Rust toolchain from `rust-toolchain.toml` and a C
-compiler:
+The offline machine then needs only a C compiler and the Rust toolchain from
+`rust-toolchain.toml`, with its `rustfmt` and `clippy` components: without them rustup tries to
+download them. To build without the two, set `RUSTUP_TOOLCHAIN` to the installed toolchain's name.
 
 ```sh
 # connected machine
@@ -166,7 +167,8 @@ const BLA_LIMIT = 10;
 console.log(getBlaById(BLA_LIMIT).blaCount);
 ```
 
-**2. The config.** Put a `lexmorph.toml` at the project root. It sets the word, which files
+**2. The config.** `lexmorph init --from bla --to hello` writes a starter `lexmorph.toml` with
+rules for the kinds of files the project has. Or write one yourself, at the project root. It sets the word, which files
 to look at, and what may change in them:
 
 ```toml
@@ -223,7 +225,8 @@ renames:
   src/bla → src/hello
   src/bla/bla.ts → src/hello/hello.ts
 
-✖ 3 problems (0 errors, 3 warnings)
+⚠ 3 problems (0 errors, 3 warnings), 2 files checked
+dry run: 12 edits in 2 files, 2 renames; apply with --write
 ```
 
 The warnings show judgement, not failure. `blaHelper` and `bla-lib` belong to a library, so
@@ -244,27 +247,32 @@ src/hello/hello.ts
 
 | Command | What it does | Exit code |
 |---|---|---|
+| `lexmorph init --from bla --to hello` | Writes a starter `lexmorph.toml`. Never replaces one. | `2` if there is one already |
 | `lexmorph run [PATH]` | Plans the rename and prints the diff, file moves and findings. Writes nothing. | `1` if there are errors |
 | `lexmorph run --write` | Applies the plan, then runs each rule's `verify` command. Refuses to write while there are errors. | `1` on errors or a failed `verify` |
 | `lexmorph lint [PATH]` | Lists every place that still uses the old word, each as an error. Run it in CI after a rename. | `1` if any are found |
 | `lexmorph lint --fix` | Renames what `lint` found. Refuses if a file would end up with two names merged into one. | `1` on errors |
+| `lexmorph config` | Prints the config with the defaults and every extended file merged in, and where each rule comes from. | `0` |
+| `lexmorph config <FILE>` | Says what applies to one file: its language, the rule that wins, the rules it hides, and why it is skipped if it is. | `0` |
 | `lexmorph languages` | Lists the supported languages, the files they match, the kinds they produce and the languages they embed. | `0` |
 
 `PATH` defaults to the current directory.
 
 - `run` and `lint` read `PATH/lexmorph.toml`. Use `-c/--config <file>` to point elsewhere.
 - `--reverse` uses the dictionary backwards (`to` → `from`).
-- `--format json` prints one JSON object instead of the text report (also for `languages`).
+- `--format json` prints JSON instead of the text report (also for `config` and `languages`).
 - The environment variables `LEXMORPH_CONFIG` and `LEXMORPH_FORMAT` set the same options.
 - Exit code `2` means the config or the command line is invalid, or `PATH` is not a folder; the reason goes to stderr.
 - Reports go to stdout and `verify` output to stderr, so `lexmorph run --format json | jq`
   always gets clean JSON.
 
-The JSON report:
+The JSON report (`checks` are the commands `--write` runs, `verify` how they went):
 
 ```json
 {
   "findings": [{ "path": "src/a.ts", "line": 1, "col": 14, "severity": "error", "code": "collision", "message": "…" }],
+  "written": true,
+  "checks": [{ "cmd": "npx tsc --noEmit", "sources": ["lexmorph.toml"] }],
   "verify": [{ "cmd": "npx tsc --noEmit", "ok": true }],
   "edits": { "src/a.ts": [{ "range": { "start": 6, "end": 9 }, "old": "bla", "new": "hello", "kind": "function" }] },
   "files": { "src/bla/bla.ts": "src/hello/hello.ts" },
@@ -308,21 +316,56 @@ kinds = ["selector", "variable", "file"]
 
 | Key | Meaning |
 |---|---|
-| `words` | Required. `from` and `to` are ASCII letters and digits; a space separates the words of a multi-word term. When two terms match the same place, the longer one wins, whatever their order. Each `from` may appear once, and no two `from` words may share a `to`: `--reverse` could not undo either. |
+| `extends` | Config files to build on, see [Sharing and splitting configs](#sharing-and-splitting-configs). |
+| `words` | Required, here or in a file it extends. `from` and `to` are ASCII letters and digits; a space separates the words of a multi-word term. When two terms match the same place, the longer one wins, whatever their order. Each `from` may appear once, and no two `from` words may share a `to`: `--reverse` could not undo either. |
 | `keep` | Exact tokens that are never renamed. This is also how you accept a collision on purpose. |
 | `exclude` | Extra globs to skip, from the project root: `migrations/` skips only the top-level folder, `**/migrations` skips every one. `.gitignore` is respected too, even outside git. |
 | `allow_chains` | Lets a word be both renamed and a rename target: a chain (`bla` → `hello`, `hello` → `cat`) or a swap (`bla` ↔ `hello`). Each word is renamed once, in one pass, and each chain is reported as a warning. Off by default, which rejects the config. |
 | `match` | `segment` (the default) renames whole parts of an identifier: `getBlaById` yes, `tabla` no (reported as `possible`). `substring` renames inside words too. Set it at the top for every rule, or inside one rule. |
-| `files."<glob>"` | A rule. `kinds` says what may be renamed in these files (see below). |
-| `verify` | A shell command run from the project root after `--write`. It runs with your permissions, so read it before running `--write` on a config someone else wrote. |
+| `files."<glob>"` | A rule. `kinds`, required, says what may be renamed in these files (see below); `kinds = []` leaves them alone. |
+| `verify` | A shell command run from the project root after `--write`. It runs with your permissions, so read it before running `--write` on a config someone else wrote: the dry run lists every command and the config file it comes from. |
 | `max_injection_depth` | How deep code inside code is parsed, as in a `<script>` in HTML in Markdown. |
 | `[languages.<name>]` | Adds file patterns to a language: `[languages.typescript]` with `extensions = ["tsm"]`. |
 
 **Defaults are a file you can read.** Everything not set in your config comes from
-[`crates/config/default.toml`](crates/config/default.toml): the excludes (`.git/`, lockfiles,
+[`crates/config/default.toml`](crates/config/default.toml), and `lexmorph config` prints them too: the excludes (`.git/`, lockfiles,
 `node_modules/`, `vendor/`, minified bundles), each language's extensions and file names, and
 the default value of every key above. Your `exclude` and `[languages.…]` entries add to these
 defaults. Every other key replaces its default.
+
+### Sharing and splitting configs
+
+A config can build on others with `extends`. Every file has the same format, and may hold any
+part of it, so you can keep the dictionary and the rules apart, or share either between projects:
+
+```toml
+# lexmorph.toml
+extends = ["./dictionary.toml", "../shared/ts-rules.toml"]
+
+[files."**/*.ts"]             # also in ts-rules.toml: keeps its kinds, adds a check
+verify = "npx tsc --noEmit"
+```
+
+The files are merged as if you had written one:
+
+| Key | How it merges |
+|---|---|
+| `words` | Added up. For the same `from`, the nearer file's `to` wins. |
+| `files."<glob>"` | A new glob is tried before the extended files' globs. The same glob, spelled the same, changes only the keys you set and keeps its place. |
+| `keep`, `exclude`, `[languages.…]` | Added up. An extended file's entries can't be removed. |
+| `match`, `allow_chains`, `max_injection_depth` | The nearer file wins. `match` then applies to every rule without its own, extended ones included. |
+
+Your own file is the nearest, then the last entry of `extends`, then the ones before it.
+Extended files may extend others.
+
+- Paths are relative to the file that lists them, and only local files work: nothing is ever
+  downloaded.
+- Globs and `verify` always refer to the project root, wherever the file is.
+- lexmorph never renames anything in a config file it read.
+- A shared rule that matches nothing in this project is not reported; your own are
+  (`unused-rule`).
+
+`lexmorph config` prints the merged result, and `lexmorph config src/a.ts` the rule one file gets.
 
 ### Kinds
 
@@ -353,6 +396,8 @@ together.
 |---|---|---|
 | `collision` | The new name already exists (`hello` is defined somewhere), or two names in one file would become the same name (`user_id` and `userId` → `account`). | Rename the existing one by hand first, or add it to `keep`. |
 | `target-exists` | A file or folder rename would overwrite an existing path. | Move it out of the way first. |
+| `no-files` | No rule matches any file, so nothing was checked. | Fix the globs: `lexmorph config <FILE>` shows what a file matches. |
+| `rename` | `lint` only: the old word is still used here. | Rename it, or run `lint --fix`. |
 
 **Warnings** are places lexmorph deliberately left alone. Read them: each is a judgement call
 you may want to make differently.
@@ -369,6 +414,8 @@ you may want to make differently.
 | `folder-scope` | A folder's name matches, but it holds files no rule covers, so it can't move. |
 | `parse-error` | A file, or an embedded `<script>` or code fence, has syntax errors and was skipped. |
 | `not-utf8`, `unreadable` | The file isn't readable UTF-8 text and was skipped. |
+| `unused-rule` | A rule in your `lexmorph.toml` applies to no file: its glob matches nothing, or an earlier rule matches the same files first. |
+| `internal` | A bug in lexmorph. Please report it. |
 | `chain` | `allow_chains` is on and a word is both renamed and a target. `lint` will report the new names as leftovers. |
 
 ## Languages
@@ -478,4 +525,4 @@ release workflow (Actions → release → Run workflow, or
 1. writes the version into every crate, `Cargo.lock` and the plugin manifest, runs the tests,
    and commits `release: vX.Y.Z` to `main`
 2. builds the six Linux, macOS and Windows binaries from that commit
-3. publishes them as a GitHub release tagged at that commit
+3. publishes them, with their `SHA256SUMS`, as a GitHub release tagged at that commit

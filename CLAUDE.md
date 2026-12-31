@@ -30,6 +30,8 @@ rust-toolchain.toml        pinned toolchain
 crates/                    one crate per responsibility; each lib root is named after its crate
   words/                   words.rs: word segmentation and case-preserving rendering (no parsing)
   config/                  config.rs: lexmorph.toml model and Kind, parsed and validated once
+    src/layer.rs           one config file as written; reading and merging `extends`
+    starter.toml           what `lexmorph init` writes
     default.toml           every default a config may override: excludes, languages, limits
     src/languages.rs       which language a file is in, from [languages.<name>]
   grammars/                grammars.rs + build.rs: vendored C grammars; the ONLY crate with unsafe
@@ -42,7 +44,7 @@ crates/                    one crate per responsibility; each lib root is named 
     src/plan.rs            Plan, Edit, plan::build; tests.rs beside it
     src/decide.rs          one occurrence → Decision (Rename / Leave / Warn)
     src/paths.rs           file and folder renames, relative imports; paths/tests.rs
-    src/collisions.rs finding.rs apply.rs
+    src/collisions.rs coverage.rs finding.rs apply.rs
     src/testkit.rs         #[cfg(test)] helpers: plan_with, plan_for, out, codes
     benches/pipeline.rs    criterion benchmark of scan + plan (M-HOTPATH)
   lexmorph/                the CLI
@@ -72,7 +74,8 @@ plugin/                    Claude Code plugin with the config-writing skill
 - New subcommand: a `Command` variant in `cli.rs`, a module in `commands/`, logic in `plan`.
 - **Defaults are data, not code.** A value a user could reasonably want different (an exclude, a
   file extension, a limit, a default for a config key) goes in `crates/config/default.toml`, which
-  every `lexmorph.toml` builds on. Code keeps only facts about the code (capture priority, sigils).
+  every `lexmorph.toml` builds on. A new config key is a `Layer` field (`layer.rs`), its line in
+  `Layer::over`, and a resolved field in `Config`. Code keeps only facts about the code (capture priority, sigils).
 - New language: a `LANGS` row in `crates/scan/src/language.rs` (bump the array length), its
   `[languages.<name>]` table in `crates/config/default.toml`, a query in
   `crates/scan/queries/`, and a fixture under `crates/lexmorph/tests/fixtures/` with a round-trip test.
@@ -199,6 +202,7 @@ pattern adds a test that failed first.
 | `@classes` | class/id tokens; resolve only against `selector` definitions |
 | `@text.<kind>` | comment or string text, renamed when that kind is enabled |
 | `@import` | a module import: flagged, never renamed |
+| `@import.crate` | a Rust `use`; an `@import` unless it reaches the project's own crates or modules |
 | `@include` | a relative file reference: rewritten when the file is renamed |
 | `@skip` | suppresses every other capture of the same range (dependency names) |
 | `@external` | a name bound by a library import; a `@name` reached through it (`np.x`) is left with a warning. TS, JS and Python so far |

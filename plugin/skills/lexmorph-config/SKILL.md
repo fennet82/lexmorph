@@ -36,9 +36,11 @@ single spaces (`from = "user id"`, `to = "account key"`) and matches `userId`, `
 ## 4. Find risky paths → `exclude`
 
 Look for and propose excluding:
-- migrations: `migrations/`, `db/migrate/`, `alembic/`, `flyway/`, `**/*.sql` under them
-- generated code: `*.pb.go`, `*_pb2.py`, `*.g.dart`, `*.generated.*`, `generated/`, `__generated__/`, `dist/`, `build/`
+- migrations: `**/migrations`, `**/db/migrate`, `**/alembic`, `**/flyway`
+- generated code: `*.pb.go`, `*_pb2.py`, `*.g.dart`, `*.generated.*`, `**/generated`, `**/__generated__`, `dist`, `build`
 - vendored or third-party trees not already in `.gitignore`
+
+Globs start at the project root: `dist` skips only the top-level folder, `**/dist` every one.
 
 Lockfiles, `*.min.js`, `*.min.css`, `*.map`, `node_modules/` and `vendor/` are always excluded.
 
@@ -77,6 +79,10 @@ over the wire, log messages); do it per glob only when the user wants that.
 
 `match = "substring"` renames the word inside longer words (`tabla`); the default `segment` only
 renames whole identifier segments (`getBlaById`) and reports the rest as `possible`.
+
+Every rule needs `kinds`; `kinds = []` leaves its files alone. If the user shares a dictionary or
+rules between projects, put them in their own files and list those in `extends = ["./words.toml"]`.
+`lexmorph config <FILE>` shows which rule a file gets.
 
 Template (fill in from the analysis; drop sections with no files):
 
@@ -128,6 +134,7 @@ Run `lexmorph run --format json`. It prints one JSON object: `findings` (each wi
 
 - Group `error` findings with code `collision` by the name in the message. For each group ask:
   add the name to `keep`, or rename it by hand first.
+- `no-files` means no glob matches any file: fix the globs.
 - Exit code 2 means the config is invalid: stdout is empty and the reason is on stderr. Fix the
   config and rerun.
 - Update `keep`, rerun, and repeat until there are no errors (exit code 0).
@@ -137,7 +144,8 @@ Run `lexmorph run --format json`. It prints one JSON object: `findings` (each wi
 - What will change: edit counts per kind (from `edits[*][*].kind`), file and folder renames.
 - Warnings worth reading, grouped by code: `not-enabled` (a renamed name left behind here: fix the
   kinds), `external` (names from libraries, not renamed), `import` (module imports, not renamed),
-  `ambiguous`, `possible`, `mixed-case`, `contract`, `folder-scope`, `parse-error`, `not-utf8`.
+  `ambiguous`, `possible`, `mixed-case`, `contract`, `folder-scope`, `parse-error`, `not-utf8`,
+  `unreadable`, `chain`, `unused-rule` (a glob that matches nothing: fix or drop it).
 - The exact command to apply it: `lexmorph run --write` (and `lexmorph run` to preview the diff).
 - For CI: `lexmorph lint` fails when new code reintroduces the old word.
 
