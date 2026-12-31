@@ -477,3 +477,68 @@ fn markdown_addresses_stay_and_escaped_links_follow() {
     let (_dir, project, _, plan) = plan_for(&files, r#"["text", "file"]"#, "[]");
     assert_eq!(out(&project, &plan, "a.md"), expected);
 }
+
+#[test]
+fn links_from_the_project_root_follow_files() {
+    let source = "[u](/docs/bla.md) [v](/docs/bla.md#bla) [w](/api/bla)\n";
+    let files = [("docs/bla.md", "# bla\n"), ("guide/a.md", source)];
+    let (_dir, project, _, plan) = plan_for(&files, r#"["text", "file"]"#, "[]");
+    assert_eq!(
+        out(&project, &plan, "guide/a.md"),
+        "[u](/docs/hello.md) [v](/docs/hello.md#hello) [w](/api/bla)\n"
+    );
+    assert_eq!(codes(&plan), vec![(1, 50, "import")]);
+}
+
+#[test]
+fn modules_of_tests_and_binaries_are_found() {
+    let test = "mod common;\nuse common::bla as helper;\nuse crate::common::bla as again;\nfn main() { let bla = 1; }\n";
+    let tool = "mod bla;\nuse crate::bla as helper;\nfn main() { let bla = 1; }\n";
+    let files = [
+        ("Cargo.toml", "[package]\nname = \"app\"\n"),
+        ("tests/it.rs", test),
+        ("tests/common/mod.rs", "pub mod bla;\n"),
+        ("tests/common/bla.rs", ""),
+        ("src/bin/tool/main.rs", tool),
+        ("src/bin/tool/bla.rs", ""),
+    ];
+    let (_dir, project, _, plan) = plan_for(&files, r#"["variable"]"#, "[]");
+    for (file, source) in [("tests/it.rs", test), ("src/bin/tool/main.rs", tool)] {
+        let expected = source.replace("let bla", "let hello");
+        assert_eq!(out(&project, &plan, file), expected, "{file}");
+    }
+}
+
+#[test]
+fn a_function_that_shares_its_path_with_a_module_follows_its_calls() {
+    let files = [
+        (
+            "src/lib.rs",
+            "mod bla;\nmod api;\nmod other;\nmod alias;\npub use bla::*;\n",
+        ),
+        // with an alias, the call is to another `bla`
+        (
+            "src/alias.rs",
+            "use crate::bla as top;\nfn bla() {}\npub fn go() { top::bla(); bla() }\n",
+        ),
+        ("src/bla.rs", "pub fn bla() {}\n"),
+        ("src/api.rs", "use crate::bla;\npub fn go() { bla() }\n"),
+        (
+            "src/other.rs",
+            "use crate::bla;\npub fn go() { bla::bla() }\n",
+        ),
+    ];
+    let (_dir, project, _, plan) = plan_for(&files, r#"["function"]"#, "[]");
+    assert_eq!(
+        out(&project, &plan, "src/api.rs"),
+        files[3].1.replace("bla", "hello")
+    );
+    assert_eq!(
+        out(&project, &plan, "src/other.rs"),
+        files[4].1.replace("::bla()", "::hello()")
+    );
+    assert_eq!(
+        out(&project, &plan, "src/alias.rs"),
+        files[1].1.replace("bla()", "hello()")
+    );
+}

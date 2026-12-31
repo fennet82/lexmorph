@@ -45,7 +45,7 @@ pub fn destination(source: &str, range: Range<usize>) -> Vec<Piece> {
     let start = range.start + usize::from(text.starts_with('<'));
     let end = start + inner.len();
     let file = inner.split('#').next().unwrap_or_default();
-    if file.contains(':') || file.starts_with('/') {
+    if file.contains(':') || file.starts_with("//") {
         return vec![(start..end, Capture::Skip)];
     }
     let anchor = start + file.len();
